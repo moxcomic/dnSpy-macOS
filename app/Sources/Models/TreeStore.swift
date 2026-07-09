@@ -1,0 +1,26 @@
+import Foundation
+
+@MainActor
+final class TreeStore: ObservableObject {
+    final class Item: Identifiable, ObservableObject {
+        let node: TreeNode
+        var id: String { node.id }
+        @Published var children: [Item]?   // nil = not loaded yet
+        init(_ node: TreeNode) { self.node = node }
+    }
+
+    @Published var roots: [Item] = []
+    private let engine: EngineClient
+    init(engine: EngineClient) { self.engine = engine }
+
+    func setRoots(_ assemblies: [AssemblyRef]) {
+        roots = assemblies.map { Item(TreeNode(id: $0.id, kind: "assembly", label: $0.name, hasChildren: true)) }
+    }
+
+    func expand(_ item: Item) async {
+        guard item.children == nil, item.node.hasChildren else { return }
+        let kids = await engine.children(of: item.node.id)
+        item.children = kids.map(Item.init)
+        objectWillChange.send()
+    }
+}
