@@ -11,4 +11,9 @@ public record ChildrenResult(TreeNode[] Nodes);
 
 // Maps a tree node id (type:/member:) to the 1-based line it starts on in Text.
 public record MemberLine(string Id, int Line);
-public record DecompileResult(string Language, string Text, MemberLine[] Members);
+// Attribute runs over UTF-16 offsets into Text. Non-overlapping, sorted by Start.
+public record ColorRun(int Start, int Len, string Kind);
+// Target = tree nodeId ("type:{i}:{tok}"/"member:{i}:{tok}") when the referenced entity is in a
+// loaded workspace assembly; null for external refs. Name = display/tooltip.
+public record RefRun(int Start, int Len, string? Target, string Name);
+public record DecompileResult(string Language, string Text, MemberLine[] Members, ColorRun[] Colors, RefRun[] Refs);
