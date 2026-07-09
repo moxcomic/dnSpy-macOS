@@ -6,6 +6,8 @@ final class EngineClient: ObservableObject {
     @Published var state: State = .idle
     @Published var assemblies: [AssemblyRef] = []
 
+    static let shared = EngineClient()
+
     private var process: Process?
     private var conn: JSONRPCConnection?
 
