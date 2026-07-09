@@ -1,0 +1,16 @@
+.DS_Store
+bin/
+obj/
+engine/publish/
+app/*.xcodeproj/
+app/build/
+dist/
+DerivedData/
+*.xcuserdatad/
+
+# Brainstorming visual-companion mockups (local only)
+.superpowers/
+
+# Kept local, excluded from the repo (per request)
+docs/
+.claude/
