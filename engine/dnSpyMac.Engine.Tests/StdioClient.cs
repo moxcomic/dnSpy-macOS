@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Newtonsoft.Json.Serialization;
 using StreamJsonRpc;
 
 namespace DnSpyMac.Engine.Tests;
@@ -23,8 +24,14 @@ public sealed class StdioClient : IAsyncDisposable
             UseShellExecute = false,
         };
         var proc = Process.Start(psi)!;
-        // client sends to engine stdin, receives from engine stdout
-        var rpc = JsonRpc.Attach(proc.StandardInput.BaseStream, proc.StandardOutput.BaseStream);
+        var formatter = new JsonMessageFormatter();
+        formatter.JsonSerializer.ContractResolver = new CamelCasePropertyNamesContractResolver();
+        var handler = new HeaderDelimitedMessageHandler(
+            proc.StandardInput.BaseStream,   // sending → engine stdin
+            proc.StandardOutput.BaseStream,  // receiving ← engine stdout
+            formatter);
+        var rpc = new JsonRpc(handler);
+        rpc.StartListening();
         return new StdioClient(proc, rpc);
     }
 
