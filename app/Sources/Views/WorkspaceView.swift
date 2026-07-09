@@ -19,7 +19,8 @@ struct WorkspaceView: View {
                 if code.text.isEmpty {
                     ContentUnavailableView("Select a type", systemImage: "curlybraces")
                 } else {
-                    CodeTextView(text: code.text, scrollToLine: code.scrollTarget)
+                    CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
+                                 onNavigate: { id in selection = id })
                 }
             }
             .navigationSplitViewColumnWidth(min: 400, ideal: 640)
