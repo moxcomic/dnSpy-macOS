@@ -61,6 +61,13 @@ public class EmbeddedEngineTests
             var names = await rpc.InvokeAsync<SearchResponse>(
                 "search", new object?[] { "Move", new[] { "method" }, 50 });
             Assert.Contains(names.Results, r => r.Kind == "method" && r.Label == "Move()");
+
+            // Analyzer: through the packaged engine, Move()'s callers include Tick(), and Move() uses _moveSpeed.
+            var moveNode = names.Results.First(r => r.Kind == "method" && r.Label == "Move()").NodeId;
+            var usedBy = await rpc.InvokeAsync<AnalyzeResponse>("analyze", new object[] { moveNode, "usedBy" });
+            Assert.Contains(usedBy.Results, r => r.Kind == "method" && r.Label == "Tick()");
+            var uses = await rpc.InvokeAsync<AnalyzeResponse>("analyze", new object[] { moveNode, "uses" });
+            Assert.Contains(uses.Results, r => r.Kind == "field" && r.Label == "_moveSpeed");
         }
         finally
         {
