@@ -15,4 +15,5 @@ struct TreeNode: Codable, Hashable, Identifiable {
 }
 struct ChildrenResult: Codable { let nodes: [TreeNode] }
 
-struct DecompileResult: Codable { let language: String; let text: String }
+struct MemberLine: Codable, Hashable { let id: String; let line: Int }
+struct DecompileResult: Codable { let language: String; let text: String; let members: [MemberLine] }

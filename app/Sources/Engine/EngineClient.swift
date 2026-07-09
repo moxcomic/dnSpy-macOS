@@ -62,8 +62,8 @@ final class EngineClient: ObservableObject {
         return (try? await c.invoke("tree/children", params: [nodeId], as: ChildrenResult.self))?.nodes ?? []
     }
 
-    func decompile(nodeId: String, language: String = "csharp") async -> String {
-        guard let c = conn else { return "" }
-        return (try? await c.invoke("decompile", params: [nodeId, language], as: DecompileResult.self))?.text ?? ""
+    func decompile(nodeId: String, language: String = "csharp") async -> DecompileResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("decompile", params: [nodeId, language], as: DecompileResult.self)
     }
 }

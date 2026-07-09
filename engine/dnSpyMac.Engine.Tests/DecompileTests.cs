@@ -24,4 +24,26 @@ public class DecompileTests
         Assert.Contains("class PlayerController", res.Text);
         Assert.Contains("public void Move(", res.Text);
     }
+
+    [Fact]
+    public async Task Decompile_maps_the_selected_method_to_its_line()
+    {
+        await using var c = StdioClient.Launch();
+        var load = await c.Rpc.InvokeAsync<LoadResult>("workspace/load", new object[] { new[] { Fixture } });
+        var asmId = load.Assemblies[0].Id;
+        var ns = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { asmId }))
+            .Nodes.Single(n => n.Label == "Sample.Game");
+        var type = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { ns.Id }))
+            .Nodes.Single(n => n.Label == "PlayerController");
+        var move = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { type.Id }))
+            .Nodes.Single(n => n.Kind == "method" && n.Label == "Move()");
+
+        // Decompiling the method returns the whole type plus a member→line map.
+        var res = await c.Rpc.InvokeAsync<DecompileResult>("decompile", new object[] { move.Id, "csharp" });
+        Assert.NotEmpty(res.Members);
+        var entry = res.Members.Single(m => m.Id == move.Id);
+        Assert.True(entry.Line >= 1);
+        var lines = res.Text.Replace("\r\n", "\n").Split('\n');
+        Assert.Contains("Move", lines[entry.Line - 1]);
+    }
 }

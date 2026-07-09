@@ -9,4 +9,6 @@ public record LoadResult(AssemblyRef[] Assemblies);
 public record TreeNode(string Id, string Kind, string Label, bool HasChildren);
 public record ChildrenResult(TreeNode[] Nodes);
 
-public record DecompileResult(string Language, string Text);
+// Maps a tree node id (type:/member:) to the 1-based line it starts on in Text.
+public record MemberLine(string Id, int Line);
+public record DecompileResult(string Language, string Text, MemberLine[] Members);
