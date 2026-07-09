@@ -25,3 +25,13 @@ struct DecompileResult: Codable {
     let colors: [ColorRun]
     let refs: [RefRun]
 }
+
+struct SearchResult: Codable, Hashable, Identifiable {
+    let nodeId: String
+    let kind: String
+    let label: String
+    let context: String
+    // multiple string hits can share a method nodeId, so compose a stable unique id
+    var id: String { "\(nodeId)|\(kind)|\(label)" }
+}
+struct SearchResponse: Codable { let results: [SearchResult] }
