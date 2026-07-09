@@ -9,14 +9,13 @@ struct WorkspaceView: View {
     @StateObject private var history = NavigationHistory()
     @StateObject private var search = SearchStore(engine: EngineClient.shared)
     @State private var showQuickOpen = false
+    @State private var navigatorMode = "explorer"
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
     var body: some View {
         NavigationSplitView {
-            AssemblyTreeView(store: store, selection: $selection)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-                .overlay { if store.roots.isEmpty { dropHint } }
+            navigatorPane
         } content: {
             codePane
         } detail: {
@@ -40,6 +39,20 @@ struct WorkspaceView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
+    }
+
+    @ViewBuilder private var navigatorPane: some View {
+        VStack(spacing: 6) {
+            Picker("", selection: $navigatorMode) { Text("Explorer").tag("explorer"); Text("Search").tag("search") }
+                .pickerStyle(.segmented).padding(.horizontal, 8).padding(.top, 6)
+            if navigatorMode == "explorer" {
+                AssemblyTreeView(store: store, selection: $selection)
+                    .overlay { if store.roots.isEmpty { dropHint } }
+            } else {
+                SearchSidebarView(store: search, selection: $selection)
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 220, ideal: 280)
     }
 
     @ViewBuilder private var codePane: some View {
@@ -71,6 +84,8 @@ struct WorkspaceView: View {
             .keyboardShortcut("]", modifiers: .command).hidden().disabled(!history.canForward)
         Button("") { showQuickOpen.toggle() }
             .keyboardShortcut("o", modifiers: [.command, .shift]).hidden()
+        Button("") { navigatorMode = "search" }
+            .keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
     }
 
     private var dropHint: some View {
