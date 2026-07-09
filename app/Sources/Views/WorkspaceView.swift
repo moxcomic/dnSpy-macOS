@@ -16,32 +16,11 @@ struct WorkspaceView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260)
                 .overlay { if store.roots.isEmpty { dropHint } }
         } content: {
-            Group {
-                if code.text.isEmpty {
-                    ContentUnavailableView("Select a type", systemImage: "curlybraces")
-                } else {
-                    CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
-                                 onNavigate: { id in selection = id })
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 400, ideal: 640)
-            .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
-            .overlay(alignment: .topTrailing) {
-                Picker("", selection: Binding(get: { code.language },
-                                              set: { new in Task { await code.setLanguage(new) } })) {
-                    Text("C#").tag("csharp"); Text("IL").tag("il")
-                }
-                .pickerStyle(.segmented).frame(width: 96).padding(8)
-            }
+            codePane
         } detail: {
             InspectorPlaceholder()
         }
-        .background {
-            Button("") { if let id = history.goBack() { selection = id } }
-                .keyboardShortcut("[", modifiers: .command).hidden().disabled(!history.canBack)
-            Button("") { if let id = history.goForward() { selection = id } }
-                .keyboardShortcut("]", modifiers: .command).hidden().disabled(!history.canForward)
-        }
+        .background { navigationShortcuts }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
@@ -51,6 +30,35 @@ struct WorkspaceView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
+    }
+
+    @ViewBuilder private var codePane: some View {
+        Group {
+            if code.text.isEmpty {
+                ContentUnavailableView("Select a type", systemImage: "curlybraces")
+            } else {
+                CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
+                             onNavigate: { id in selection = id })
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 400, ideal: 640)
+        .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
+        .overlay(alignment: .topTrailing) { languagePicker }
+    }
+
+    private var languagePicker: some View {
+        Picker("", selection: Binding(get: { code.language },
+                                      set: { new in Task { await code.setLanguage(new) } })) {
+            Text("C#").tag("csharp"); Text("IL").tag("il")
+        }
+        .pickerStyle(.segmented).frame(width: 96).padding(8)
+    }
+
+    @ViewBuilder private var navigationShortcuts: some View {
+        Button("") { if let id = history.goBack() { selection = id } }
+            .keyboardShortcut("[", modifiers: .command).hidden().disabled(!history.canBack)
+        Button("") { if let id = history.goForward() { selection = id } }
+            .keyboardShortcut("]", modifiers: .command).hidden().disabled(!history.canForward)
     }
 
     private var dropHint: some View {
