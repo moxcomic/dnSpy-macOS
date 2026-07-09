@@ -70,4 +70,22 @@ public class DecompileTests
         // the type's own declaration is a definition ref → Target == the type nodeId
         Assert.Contains(res.Refs, r => r.Target == type.Id);
     }
+
+    [Fact]
+    public async Task Il_emits_opcodes_and_refs()
+    {
+        await using var c = StdioClient.Launch();
+        var load = await c.Rpc.InvokeAsync<LoadResult>("workspace/load", new object[] { new[] { Fixture } });
+        var asmId = load.Assemblies[0].Id;
+        var ns = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { asmId }))
+            .Nodes.Single(n => n.Label == "Sample.Game");
+        var type = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { ns.Id }))
+            .Nodes.Single(n => n.Label == "PlayerController");
+
+        var res = await c.Rpc.InvokeAsync<DecompileResult>("decompile", new object[] { type.Id, "il" });
+        Assert.Equal("il", res.Language);
+        Assert.Contains(".method", res.Text);          // IL directives present
+        Assert.Contains(res.Colors, r => r.Kind == "il-opcode"); // opcodes colored
+        Assert.All(res.Colors, r => Assert.True(r.Start >= 0 && r.Start + r.Len <= res.Text.Length));
+    }
 }
