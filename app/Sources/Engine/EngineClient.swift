@@ -72,4 +72,9 @@ final class EngineClient: ObservableObject {
         let kindsParam: Any = kinds ?? NSNull()
         return (try? await c.invoke("search", params: [query, kindsParam, limit], as: SearchResponse.self))?.results ?? []
     }
+
+    func analyze(nodeId: String, relation: String) async -> [AnalyzeResult] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("analyze", params: [nodeId, relation], as: AnalyzeResponse.self))?.results ?? []
+    }
 }
