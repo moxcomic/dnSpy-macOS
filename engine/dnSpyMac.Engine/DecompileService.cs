@@ -12,10 +12,15 @@ namespace DnSpyMac.Engine;
 public sealed class DecompileService
 {
     private readonly Workspace _ws;
+    private readonly ReferenceResolver _resolver;
     private readonly Dictionary<string, CSharpDecompiler> _cache = new();
     private readonly DecompilerSettings _settings =
         new(LanguageVersion.CSharp10_0) { ThrowOnAssemblyResolveErrors = false };
-    public DecompileService(Workspace ws) => _ws = ws;
+    public DecompileService(Workspace ws)
+    {
+        _ws = ws;
+        _resolver = new ReferenceResolver(ws);
+    }
 
     public DecompileResult Decompile(string nodeId, string language)
     {
@@ -38,8 +43,12 @@ public sealed class DecompileService
         // source location — this lets us map every member back to the line it starts on.
         var tree = decompiler.DecompileType(ftn);
         using var sw = new StringWriter();
-        var tokenWriter = TokenWriter.CreateWriterThatSetsLocationsInAST(sw);
-        tree.AcceptVisitor(new CSharpOutputVisitor(tokenWriter, _settings.CSharpFormattingOptions));
+        // CreateWriterThatSetsLocationsInAST records each node's source location (drives the
+        // member→line map below); HighlightingTokenWriter decorates it to also record color/ref
+        // runs. It reads offsets from `sw`, so it must sit above the location-setting writer.
+        var located = TokenWriter.CreateWriterThatSetsLocationsInAST(sw);
+        var hl = new HighlightingTokenWriter(located, sw, _resolver);
+        tree.AcceptVisitor(new CSharpOutputVisitor(hl, _settings.CSharpFormattingOptions));
         var text = sw.ToString();
 
         var members = new List<MemberLine>();
@@ -51,7 +60,7 @@ public sealed class DecompileService
             members.Add(new MemberLine(id, node.StartLocation.Line));
         }
         return new DecompileResult(language, text, members.ToArray(),
-            Array.Empty<ColorRun>(), Array.Empty<RefRun>());
+            hl.Colors.ToArray(), hl.Refs.ToArray());
     }
 
     private CSharpDecompiler GetDecompiler(string path)
