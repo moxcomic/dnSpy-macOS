@@ -24,12 +24,23 @@ public sealed class ReferenceResolver
     private int FindModuleIndex(IModule? module)
     {
         if (module is null) return -1;
-        var name = module.AssemblyName;
+        // Match on the FULL assembly identity (name+version+culture+PKT), not the simple name:
+        // two loaded assemblies that share a simple name would otherwise resolve references to
+        // whichever was loaded first — the wrong module. FullAssemblyName is the ICSharpCode.
+        // Decompiler 9.0 IModule property; it formats identically to dnlib's AssemblyDef.FullName.
+        var full = module.FullAssemblyName;
+        if (string.IsNullOrEmpty(full)) return -1;
+
+        // Collect every loaded module with this identity and resolve only when EXACTLY one matches;
+        // zero (external reference) or more than one (ambiguous) both yield -1 → null nodeId.
+        var match = -1;
         for (var i = 0; i < _ws.Modules.Count; i++)
         {
-            if (string.Equals(_ws.Modules[i].Assembly?.Name, name, StringComparison.Ordinal))
-                return i;
+            if (!string.Equals(_ws.Modules[i].Assembly?.FullName, full, StringComparison.Ordinal))
+                continue;
+            if (match >= 0) return -1; // second match → ambiguous
+            match = i;
         }
-        return -1;
+        return match;
     }
 }
