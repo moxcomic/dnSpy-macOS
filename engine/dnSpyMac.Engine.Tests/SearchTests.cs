@@ -63,4 +63,13 @@ public class SearchTests
         }
         await Task.WhenAll(tasks); // no exception / corruption under the gate
     }
+
+    [Fact]
+    public async Task Filters_accessors_and_compiler_generated()
+    {
+        await using var c = await Loaded();
+        var res = await c.Rpc.InvokeAsync<SearchResponse>("search", new object?[] { "Speed", null, 50 });
+        Assert.Contains(res.Results, r => r.Kind == "property" && r.Label == "Speed");
+        Assert.DoesNotContain(res.Results, r => r.Kind == "method" && r.Label == "get_Speed()");
+    }
 }
