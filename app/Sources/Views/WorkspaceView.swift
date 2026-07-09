@@ -7,6 +7,8 @@ struct WorkspaceView: View {
     @State private var selection: String?
     @StateObject private var code = CodeDocument(engine: EngineClient.shared)
     @StateObject private var history = NavigationHistory()
+    @StateObject private var search = SearchStore(engine: EngineClient.shared)
+    @State private var showQuickOpen = false
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
@@ -21,6 +23,14 @@ struct WorkspaceView: View {
             InspectorPlaceholder()
         }
         .background { navigationShortcuts }
+        .overlay {
+            if showQuickOpen {
+                Color.black.opacity(0.15).ignoresSafeArea().onTapGesture { showQuickOpen = false }
+                QuickOpenView(store: search,
+                              onPick: { id in selection = id },
+                              onClose: { showQuickOpen = false })
+            }
+        }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
@@ -59,6 +69,8 @@ struct WorkspaceView: View {
             .keyboardShortcut("[", modifiers: .command).hidden().disabled(!history.canBack)
         Button("") { if let id = history.goForward() { selection = id } }
             .keyboardShortcut("]", modifiers: .command).hidden().disabled(!history.canForward)
+        Button("") { showQuickOpen.toggle() }
+            .keyboardShortcut("o", modifiers: [.command, .shift]).hidden()
     }
 
     private var dropHint: some View {
