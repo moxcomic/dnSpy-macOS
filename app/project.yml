@@ -1,0 +1,56 @@
+name: dnSpy
+options:
+  bundleIdPrefix: com.moxcomic
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  dnSpy:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.moxcomic.dnspy-macos
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Personal build"
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_APP_SANDBOX: NO
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleDisplayName: dnSpy for macOS
+  dnSpyTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: dnSpy
+  dnSpyUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: dnSpy
+schemes:
+  dnSpy:
+    build:
+      targets:
+        dnSpy: all
+    test:
+      targets:
+        - dnSpyTests

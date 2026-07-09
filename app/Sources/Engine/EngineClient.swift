@@ -1,0 +1,67 @@
+import Foundation
+
+@MainActor
+final class EngineClient: ObservableObject {
+    enum State: Equatable { case idle, connecting, connected, failed(String) }
+    @Published var state: State = .idle
+    @Published var assemblies: [AssemblyRef] = []
+
+    private var process: Process?
+    private var conn: JSONRPCConnection?
+
+    /// Resolves the engine binary. In a packaged .app it lives in Resources/engine; in dev, in engine/publish.
+    private func engineURL() -> URL? {
+        if let bundled = Bundle.main.resourceURL?
+            .appendingPathComponent("engine/dnSpyMac.Engine"), FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+        // dev fallback: <repo>/engine/publish/dnSpyMac.Engine relative to the built product
+        let dev = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("engine/publish/dnSpyMac.Engine")
+        return FileManager.default.isExecutableFile(atPath: dev.path) ? dev : nil
+    }
+
+    func start() async {
+        state = .connecting
+        guard let url = engineURL() else { state = .failed("engine binary not found"); return }
+        let proc = Process()
+        proc.executableURL = url
+        let toEngine = Pipe(); let fromEngine = Pipe()
+        proc.standardInput = toEngine
+        proc.standardOutput = fromEngine
+        do {
+            try proc.run()
+        } catch {
+            state = .failed("failed to launch engine: \(error.localizedDescription)"); return
+        }
+        self.process = proc
+        let c = JSONRPCConnection(input: toEngine.fileHandleForWriting, output: fromEngine.fileHandleForReading)
+        self.conn = c
+        do {
+            let pong = try await c.invoke("health/ping", as: String.self)
+            state = pong == "ok" ? .connected : .failed("unexpected ping: \(pong)")
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    func load(paths: [String]) async {
+        guard let c = conn else { return }
+        do {
+            let result = try await c.invoke("workspace/load", params: [paths], as: LoadResult.self)
+            assemblies = result.assemblies
+        } catch { state = .failed(error.localizedDescription) }
+    }
+
+    func children(of nodeId: String) async -> [TreeNode] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("tree/children", params: [nodeId], as: ChildrenResult.self))?.nodes ?? []
+    }
+
+    func decompile(nodeId: String, language: String = "csharp") async -> String {
+        guard let c = conn else { return "" }
+        return (try? await c.invoke("decompile", params: [nodeId, language], as: DecompileResult.self))?.text ?? ""
+    }
+}
