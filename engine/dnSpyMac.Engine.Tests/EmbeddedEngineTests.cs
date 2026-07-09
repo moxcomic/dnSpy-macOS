@@ -45,6 +45,15 @@ public class EmbeddedEngineTests
 
             Assert.Contains("class PlayerController", result.Text);
             Assert.Contains("public void Move(", result.Text);
+
+            Assert.NotEmpty(result.Colors);
+            Assert.Contains(result.Colors, r => r.Kind == "keyword");
+            Assert.Contains(result.Refs, r => r.Target != null);
+
+            var il = await rpc.InvokeAsync<DecompileResult>(
+                "decompile", new object[] { type.Id, "il" });
+            Assert.Equal("il", il.Language);
+            Assert.Contains(il.Colors, r => r.Kind == "il-opcode");
         }
         finally
         {
