@@ -9,6 +9,14 @@ namespace DnSpyMac.Engine;
 ///   uses   = the members the target references (its callees / accessed fields)
 /// Property/event targets delegate to their accessor methods. Results carry tree nodeIds, are
 /// limited to loaded modules so every leaf is navigable, deduped by nodeId, ordered by (kind, label).
+///
+/// Known limitations (documented follow-ups — see the analyzer spec §9):
+///  - Cross-assembly edges between two loaded modules are not resolved: TreeService loads each module
+///    without a shared AssemblyResolver, so a reference from module A into module B resolves to null
+///    and is dropped. This under-reports (never corrupts); intra-module analysis is exact. A shared
+///    ModuleContext in the loader is the multi-assembly follow-up.
+///  - Operand-scan only: a type used solely in a signature (parameter/return/field/base/constraint)
+///    or reached via virtual/interface dispatch is not attributed to that type. No result cap yet.
 public sealed class AnalyzeService
 {
     private readonly Workspace _ws;
@@ -44,7 +52,11 @@ public sealed class AnalyzeService
         if ((kind != "type" && kind != "member") || i < 0 || i >= _ws.Modules.Count) return list;
         if (!uint.TryParse(rest, out var tok)) return list;
 
-        switch (_ws.Modules[i].ResolveToken(tok) as IMemberDef)
+        IMemberDef? resolved;
+        try { resolved = _ws.Modules[i].ResolveToken(tok) as IMemberDef; }
+        catch { return list; }   // arbitrary / out-of-range client token → no targets
+
+        switch (resolved)
         {
             case PropertyDef p:
                 foreach (var m in p.GetMethods) list.Add(m);
@@ -55,6 +67,7 @@ public sealed class AnalyzeService
                 if (e.AddMethod is { } am) list.Add(am);
                 if (e.RemoveMethod is { } rm) list.Add(rm);
                 if (e.InvokeMethod is { } inv) list.Add(inv);
+                foreach (var m in e.OtherMethods) list.Add(m);
                 break;
             case MethodDef md: list.Add(md); break;
             case FieldDef fd: list.Add(fd); break;
@@ -91,18 +104,24 @@ public sealed class AnalyzeService
 
     private static bool ReferencesType(Instruction ins, TypeDef tt) => ins.OpCode.OperandType switch
     {
-        OperandType.InlineType => ins.Operand is ITypeDefOrRef tr && SameType(tr.ResolveTypeDef(), tt),
-        OperandType.InlineMethod => ins.Operand is IMethod im && SameType(im.DeclaringType?.ResolveTypeDef(), tt),
-        OperandType.InlineField => ins.Operand is IField f && SameType(f.DeclaringType?.ResolveTypeDef(), tt),
+        OperandType.InlineType => ins.Operand is ITypeDefOrRef tr && SameType(ToTypeDef(tr), tt),
+        OperandType.InlineMethod => ins.Operand is IMethod im && SameType(ToTypeDef(im.DeclaringType), tt),
+        OperandType.InlineField => ins.Operand is IField f && SameType(ToTypeDef(f.DeclaringType), tt),
         OperandType.InlineTok => ins.Operand switch
         {
-            ITypeDefOrRef tr => SameType(tr.ResolveTypeDef(), tt),
-            IMethod im => SameType(im.DeclaringType?.ResolveTypeDef(), tt),
-            IField f => SameType(f.DeclaringType?.ResolveTypeDef(), tt),
+            ITypeDefOrRef tr => SameType(ToTypeDef(tr), tt),
+            IMethod im => SameType(ToTypeDef(im.DeclaringType), tt),
+            IField f => SameType(ToTypeDef(f.DeclaringType), tt),
             _ => false,
         },
         _ => false,
     };
+
+    // Resolve a type reference to its TypeDef, peeling a TypeSpec (constructed generic, array, …) to
+    // its underlying scope type so usedBy(genericType) matches List<int>, Foo[], etc. Non-TypeSpec
+    // refs resolve exactly as before — no behavior change for the tested (non-generic) paths.
+    private static TypeDef? ToTypeDef(ITypeDefOrRef? t)
+        => (t as TypeSpec)?.ScopeType?.ResolveTypeDef() ?? t?.ResolveTypeDef();
 
     private void Uses(IMemberDef target, Dictionary<string, AnalyzeResult> acc)
     {
