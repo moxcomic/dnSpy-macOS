@@ -16,4 +16,12 @@ struct TreeNode: Codable, Hashable, Identifiable {
 struct ChildrenResult: Codable { let nodes: [TreeNode] }
 
 struct MemberLine: Codable, Hashable { let id: String; let line: Int }
-struct DecompileResult: Codable { let language: String; let text: String; let members: [MemberLine] }
+struct ColorRun: Codable, Hashable { let start: Int; let len: Int; let kind: String }
+struct RefRun: Codable, Hashable { let start: Int; let len: Int; let target: String?; let name: String }
+struct DecompileResult: Codable {
+    let language: String
+    let text: String
+    let members: [MemberLine]
+    let colors: [ColorRun]
+    let refs: [RefRun]
+}
