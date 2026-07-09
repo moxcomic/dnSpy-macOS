@@ -16,21 +16,20 @@ struct AssemblyTreeView: View {
 private struct TreeRow: View {
     @ObservedObject var item: TreeStore.Item
     let store: TreeStore
-    @State private var expanded = false
 
     var body: some View {
         Group {
             if item.node.hasChildren {
-                DisclosureGroup(isExpanded: $expanded) {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { item.expanded },
+                    set: { item.expanded = $0; if $0 { Task { await store.expand(item) } } }
+                )) {
                     if let children = item.children {
                         ForEach(children) { TreeRow(item: $0, store: store) }
                     } else {
                         ProgressView().controlSize(.small)
                     }
                 } label: { label }
-                .onChange(of: expanded) { _, now in
-                    if now { Task { await store.expand(item) } }
-                }
             } else {
                 label.tag(item.node.id)
             }

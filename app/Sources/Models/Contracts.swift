@@ -32,6 +32,6 @@ struct SearchResult: Codable, Hashable, Identifiable {
     let label: String
     let context: String
     // multiple string hits can share a method nodeId, so compose a stable unique id
-    var id: String { "\(nodeId)|\(kind)|\(label)" }
+    var id: String { "\(nodeId)|\(kind)|\(label)|\(context)" }
 }
 struct SearchResponse: Codable { let results: [SearchResult] }

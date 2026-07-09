@@ -6,6 +6,7 @@ final class TreeStore: ObservableObject {
         let node: TreeNode
         var id: String { node.id }
         @Published var children: [Item]?   // nil = not loaded yet
+        @Published var expanded = false    // hoisted from the view so it survives mode switches
         init(_ node: TreeNode) { self.node = node }
     }
 
