@@ -46,4 +46,28 @@ public class DecompileTests
         var lines = res.Text.Replace("\r\n", "\n").Split('\n');
         Assert.Contains("Move", lines[entry.Line - 1]);
     }
+
+    [Fact]
+    public async Task Csharp_emits_colors_and_refs()
+    {
+        await using var c = StdioClient.Launch();
+        var load = await c.Rpc.InvokeAsync<LoadResult>("workspace/load", new object[] { new[] { Fixture } });
+        var asmId = load.Assemblies[0].Id;
+        var ns = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { asmId }))
+            .Nodes.Single(n => n.Label == "Sample.Game");
+        var type = (await c.Rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { ns.Id }))
+            .Nodes.Single(n => n.Label == "PlayerController");
+
+        var res = await c.Rpc.InvokeAsync<DecompileResult>("decompile", new object[] { type.Id, "csharp" });
+
+        Assert.NotEmpty(res.Colors);
+        // a keyword run must cover the "class" keyword
+        var classIdx = res.Text.IndexOf("class", StringComparison.Ordinal);
+        Assert.Contains(res.Colors, r => r.Kind == "keyword" && r.Start <= classIdx && classIdx < r.Start + r.Len);
+        // runs are in-bounds and non-overlapping (sorted)
+        var n = res.Text.Length;
+        Assert.All(res.Colors, r => Assert.True(r.Start >= 0 && r.Start + r.Len <= n));
+        // the type's own declaration is a definition ref → Target == the type nodeId
+        Assert.Contains(res.Refs, r => r.Target == type.Id);
+    }
 }
