@@ -5,6 +5,7 @@ struct WorkspaceView: View {
     @EnvironmentObject var engine: EngineClient
     @StateObject private var store: TreeStore
     @State private var selection: String?
+    @StateObject private var code = CodeDocument(engine: EngineClient.shared)
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
@@ -14,14 +15,22 @@ struct WorkspaceView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260)
                 .overlay { if store.roots.isEmpty { dropHint } }
         } content: {
-            ContentUnavailableView("Select a type", systemImage: "curlybraces")
-                .navigationSplitViewColumnWidth(min: 400, ideal: 640)
+            Group {
+                if code.text.isEmpty {
+                    ContentUnavailableView("Select a type", systemImage: "curlybraces")
+                } else {
+                    CodeTextView(text: code.text)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 400, ideal: 640)
+            .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
         } detail: {
             InspectorPlaceholder()
         }
         .toolbar { ToolbarItem(placement: .status) { connectionBadge } }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
+        .onChange(of: selection) { _, id in Task { await code.show(nodeId: id) } }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
