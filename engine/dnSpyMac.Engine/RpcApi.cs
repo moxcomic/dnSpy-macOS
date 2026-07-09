@@ -8,6 +8,7 @@ public sealed class RpcApi
     private readonly TreeService _tree;
     private readonly DecompileService _decompile;
     private readonly SearchService _search;
+    private readonly AnalyzeService _analyze;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public RpcApi(Workspace ws)
@@ -15,6 +16,7 @@ public sealed class RpcApi
         _tree = new TreeService(ws);
         _decompile = new DecompileService(ws);
         _search = new SearchService(ws);
+        _analyze = new AnalyzeService(ws);
     }
 
     private async Task<T> Guarded<T>(Func<T> op)
@@ -37,4 +39,7 @@ public sealed class RpcApi
 
     [JsonRpcMethod("search")]
     public Task<SearchResponse> Search(string query, string[]? kinds, int limit) => Guarded(() => _search.Search(query, kinds, limit));
+
+    [JsonRpcMethod("analyze")]
+    public Task<AnalyzeResponse> Analyze(string nodeId, string relation) => Guarded(() => _analyze.Analyze(nodeId, relation));
 }
