@@ -54,6 +54,13 @@ public class EmbeddedEngineTests
                 "decompile", new object[] { type.Id, "il" });
             Assert.Equal("il", il.Language);
             Assert.Contains(il.Colors, r => r.Kind == "il-opcode");
+
+            var search = await rpc.InvokeAsync<SearchResponse>(
+                "search", new object?[] { "player-controller-active", null, 50 });
+            Assert.Contains(search.Results, r => r.Kind == "string");
+            var names = await rpc.InvokeAsync<SearchResponse>(
+                "search", new object?[] { "Move", new[] { "method" }, 50 });
+            Assert.Contains(names.Results, r => r.Kind == "method" && r.Label == "Move()");
         }
         finally
         {
