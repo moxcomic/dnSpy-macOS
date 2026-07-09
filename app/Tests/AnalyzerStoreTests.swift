@@ -33,4 +33,25 @@ final class AnalyzerStoreTests: XCTestCase {
         XCTAssertTrue(store.roots.isEmpty)
         XCTAssertFalse(store.isPresented)
     }
+
+    // Through the live engine: analyzing Move()'s Used By yields its caller Tick().
+    @MainActor
+    func testStoreLoadsCallersOnExpandThroughEngine() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        await engine.load(paths: [TreeStoreTests.fixturePath()])
+
+        let hits = await engine.search(query: "Move", kinds: ["method"], limit: 50)
+        let move = try XCTUnwrap(hits.first { $0.label == "Move()" })
+
+        let store = AnalyzerStore(engine: engine)
+        store.analyze(nodeId: move.nodeId, label: "Move()", kind: "method")
+        let usedBy = try XCTUnwrap(store.roots.first?.children?.first { $0.relation == "usedBy" })
+        store.toggleExpand(usedBy)                          // fires the async fetch
+
+        for _ in 0..<100 where usedBy.children == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(usedBy.children?.contains { $0.label == "Tick()" } ?? false,
+                      "expected Tick() among Move()'s callers after expanding Used By")
+    }
 }

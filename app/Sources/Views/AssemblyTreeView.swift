@@ -3,11 +3,12 @@ import SwiftUI
 struct AssemblyTreeView: View {
     @ObservedObject var store: TreeStore
     @Binding var selection: String?
+    var onAnalyze: (TreeNode) -> Void
 
     var body: some View {
         List(selection: $selection) {
             ForEach(store.roots) { root in
-                TreeRow(item: root, store: store)
+                TreeRow(item: root, store: store, onAnalyze: onAnalyze)
             }
         }
     }
@@ -16,6 +17,7 @@ struct AssemblyTreeView: View {
 private struct TreeRow: View {
     @ObservedObject var item: TreeStore.Item
     let store: TreeStore
+    var onAnalyze: (TreeNode) -> Void
 
     var body: some View {
         Group {
@@ -25,7 +27,7 @@ private struct TreeRow: View {
                     set: { item.expanded = $0; if $0 { Task { await store.expand(item) } } }
                 )) {
                     if let children = item.children {
-                        ForEach(children) { TreeRow(item: $0, store: store) }
+                        ForEach(children) { TreeRow(item: $0, store: store, onAnalyze: onAnalyze) }
                     } else {
                         ProgressView().controlSize(.small)
                     }
@@ -43,6 +45,11 @@ private struct TreeRow: View {
             Image(systemName: icon).foregroundStyle(color)
         }
         .tag(item.node.id)
+        .contextMenu { if isAnalyzable { Button("Analyze") { onAnalyze(item.node) } } }
+    }
+
+    private var isAnalyzable: Bool {
+        ["type", "method", "field", "property", "event"].contains(item.node.kind)
     }
 
     private var icon: String {
