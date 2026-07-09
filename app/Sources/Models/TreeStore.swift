@@ -24,4 +24,16 @@ final class TreeStore: ObservableObject {
         item.children = kids.map(Item.init)
         objectWillChange.send()
     }
+
+    /// Find a loaded tree item by node id (searches only already-expanded branches).
+    func find(_ id: String) -> Item? {
+        func search(_ items: [Item]) -> Item? {
+            for it in items {
+                if it.id == id { return it }
+                if let kids = it.children, let hit = search(kids) { return hit }
+            }
+            return nil
+        }
+        return search(roots)
+    }
 }
