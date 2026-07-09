@@ -66,4 +66,10 @@ final class EngineClient: ObservableObject {
         guard let c = conn else { return nil }
         return try? await c.invoke("decompile", params: [nodeId, language], as: DecompileResult.self)
     }
+
+    func search(query: String, kinds: [String]? = nil, limit: Int = 100) async -> [SearchResult] {
+        guard let c = conn, !query.isEmpty else { return [] }
+        let kindsParam: Any = kinds ?? NSNull()
+        return (try? await c.invoke("search", params: [query, kindsParam, limit], as: SearchResponse.self))?.results ?? []
+    }
 }
