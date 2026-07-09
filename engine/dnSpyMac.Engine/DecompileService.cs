@@ -36,6 +36,14 @@ public sealed class DecompileService
                 Array.Empty<MemberLine>(), Array.Empty<ColorRun>(), Array.Empty<RefRun>());
         while (td!.DeclaringType is not null) td = td.DeclaringType;
 
+        // IL: disassemble the type via ReflectionDisassembler, recording opcode/directive colors
+        // and operand reference runs. C# (the default) falls through to the syntax-tree path below.
+        if (language == "il")
+        {
+            var (ilText, ilColors, ilRefs, ilMembers) = IlEmitter.Emit(i, module, td, _resolver);
+            return new DecompileResult("il", ilText, ilMembers, ilColors, ilRefs);
+        }
+
         var decompiler = GetDecompiler(module.Location);
         var ftn = new FullTypeName(new TopLevelTypeName(td.Namespace, td.Name));
 
