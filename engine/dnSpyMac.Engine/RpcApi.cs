@@ -5,25 +5,36 @@ namespace DnSpyMac.Engine;
 
 public sealed class RpcApi
 {
-    private readonly Workspace _ws;
     private readonly TreeService _tree;
     private readonly DecompileService _decompile;
+    private readonly SearchService _search;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
     public RpcApi(Workspace ws)
     {
-        _ws = ws;
         _tree = new TreeService(ws);
         _decompile = new DecompileService(ws);
+        _search = new SearchService(ws);
+    }
+
+    private async Task<T> Guarded<T>(Func<T> op)
+    {
+        await _gate.WaitAsync();
+        try { return op(); } finally { _gate.Release(); }
     }
 
     [JsonRpcMethod("health/ping")]
     public string Ping() => "ok";
 
     [JsonRpcMethod("workspace/load")]
-    public LoadResult Load(string[] paths) => _tree.Load(paths);
+    public Task<LoadResult> Load(string[] paths) => Guarded(() => _tree.Load(paths));
 
     [JsonRpcMethod("tree/children")]
-    public ChildrenResult Children(string nodeId) => _tree.Children(nodeId);
+    public Task<ChildrenResult> Children(string nodeId) => Guarded(() => _tree.Children(nodeId));
 
     [JsonRpcMethod("decompile")]
-    public DecompileResult Decompile(string nodeId, string language) => _decompile.Decompile(nodeId, language);
+    public Task<DecompileResult> Decompile(string nodeId, string language) => Guarded(() => _decompile.Decompile(nodeId, language));
+
+    [JsonRpcMethod("search")]
+    public Task<SearchResponse> Search(string query, string[]? kinds, int limit) => Guarded(() => _search.Search(query, kinds, limit));
 }
