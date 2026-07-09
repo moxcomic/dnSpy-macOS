@@ -17,3 +17,9 @@ public record ColorRun(int Start, int Len, string Kind);
 // loaded workspace assembly; null for external refs. Name = display/tooltip.
 public record RefRun(int Start, int Len, string? Target, string Name);
 public record DecompileResult(string Language, string Text, MemberLine[] Members, ColorRun[] Colors, RefRun[] Refs);
+
+// A search hit. NodeId reuses the tree scheme (type:/member:) so results navigate via the
+// existing selection→decompile→scroll path. For a string hit, NodeId is the containing method.
+// Kind ∈ "type","method","field","property","event","string".
+public record SearchResult(string NodeId, string Kind, string Label, string Context);
+public record SearchResponse(SearchResult[] Results);
