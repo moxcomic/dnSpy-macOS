@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     @StateObject private var store: TreeStore
     @State private var selection: String?
     @StateObject private var code = CodeDocument(engine: EngineClient.shared)
+    @StateObject private var history = NavigationHistory()
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
@@ -25,12 +26,28 @@ struct WorkspaceView: View {
             }
             .navigationSplitViewColumnWidth(min: 400, ideal: 640)
             .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
+            .overlay(alignment: .topTrailing) {
+                Picker("", selection: Binding(get: { code.language },
+                                              set: { new in Task { await code.setLanguage(new) } })) {
+                    Text("C#").tag("csharp"); Text("IL").tag("il")
+                }
+                .pickerStyle(.segmented).frame(width: 96).padding(8)
+            }
         } detail: {
             InspectorPlaceholder()
         }
+        .background {
+            Button("") { if let id = history.goBack() { selection = id } }
+                .keyboardShortcut("[", modifiers: .command).hidden().disabled(!history.canBack)
+            Button("") { if let id = history.goForward() { selection = id } }
+                .keyboardShortcut("]", modifiers: .command).hidden().disabled(!history.canForward)
+        }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
-        .onChange(of: selection) { _, id in Task { await code.show(nodeId: id) } }
+        .onChange(of: selection) { _, id in
+            if let id { history.visit(id) }
+            Task { await code.show(nodeId: id) }
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
