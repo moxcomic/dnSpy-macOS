@@ -11,6 +11,7 @@ struct WorkspaceView: View {
     @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
+    @State private var resizeStartHeight: CGFloat?
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
@@ -46,9 +47,15 @@ struct WorkspaceView: View {
         if analyzer.isPresented {
             Divider()
                 .frame(height: 3).contentShape(Rectangle())
-                .gesture(DragGesture().onChanged { v in
-                    analyzer.panelHeight = min(480, max(120, analyzer.panelHeight - v.translation.height))
-                })
+                .gesture(
+                    DragGesture()
+                        .onChanged { v in
+                            let start = resizeStartHeight ?? analyzer.panelHeight
+                            resizeStartHeight = start
+                            analyzer.panelHeight = min(480, max(120, start - v.translation.height))
+                        }
+                        .onEnded { _ in resizeStartHeight = nil }
+                )
             AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
                 .frame(height: analyzer.panelHeight)
         }

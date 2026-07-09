@@ -64,10 +64,15 @@ final class AnalyzerStore: ObservableObject {
         guard node.expanded, node.role == .relation, node.children == nil, !node.isLoading,
               let target = node.memberNodeId, let relation = node.relation else { return }
         node.isLoading = true
+        node.errorText = nil
         Task {
-            let results = await engine.analyze(nodeId: target, relation: relation)
-            node.children = results.map {
-                AnalyzerNode.member(nodeId: $0.nodeId, kind: $0.kind, label: $0.label, context: $0.context)
+            if let results = await engine.analyze(nodeId: target, relation: relation) {
+                node.children = results.map {
+                    AnalyzerNode.member(nodeId: $0.nodeId, kind: $0.kind, label: $0.label, context: $0.context)
+                }
+            } else {
+                // RPC failed — leave children == nil so collapsing and re-expanding retries.
+                node.errorText = "Analysis failed — collapse and expand to retry"
             }
             node.isLoading = false
         }
