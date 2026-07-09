@@ -10,4 +10,6 @@ public class PlayerController
     {
         _moveSpeed += axis;
     }
+
+    public string Describe() => "player-controller-active";
 }
