@@ -27,7 +27,8 @@ public sealed class DecompileService
         // Resolve to the top-level declaring type.
         TypeDef? td = member as TypeDef ?? (member as IMemberDef)?.DeclaringType;
         if (td is null)
-            return new DecompileResult(language, "// unable to resolve type", Array.Empty<MemberLine>());
+            return new DecompileResult(language, "// unable to resolve type",
+                Array.Empty<MemberLine>(), Array.Empty<ColorRun>(), Array.Empty<RefRun>());
         while (td!.DeclaringType is not null) td = td.DeclaringType;
 
         var decompiler = GetDecompiler(module.Location);
@@ -49,7 +50,8 @@ public sealed class DecompileService
             var id = node is TypeDeclaration ? NodeId.Type(i, memberTok) : NodeId.Member(i, memberTok);
             members.Add(new MemberLine(id, node.StartLocation.Line));
         }
-        return new DecompileResult(language, text, members.ToArray());
+        return new DecompileResult(language, text, members.ToArray(),
+            Array.Empty<ColorRun>(), Array.Empty<RefRun>());
     }
 
     private CSharpDecompiler GetDecompiler(string path)
