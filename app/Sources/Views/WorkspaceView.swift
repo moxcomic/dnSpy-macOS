@@ -27,7 +27,6 @@ struct WorkspaceView: View {
         } detail: {
             InspectorPlaceholder()
         }
-        .toolbar { ToolbarItem(placement: .status) { connectionBadge } }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in Task { await code.show(nodeId: id) } }
@@ -47,14 +46,6 @@ struct WorkspaceView: View {
                 guard let url else { return }
                 Task { await engine.load(paths: [url.path]) }
             }
-        }
-    }
-
-    @ViewBuilder private var connectionBadge: some View {
-        switch engine.state {
-        case .connected: Label("Engine ready", systemImage: "bolt.fill").foregroundStyle(.green)
-        case .connecting, .idle: Label("Connecting…", systemImage: "bolt").foregroundStyle(.secondary)
-        case .failed(let m): Label(m, systemImage: "bolt.slash").foregroundStyle(.red)
         }
     }
 }
