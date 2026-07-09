@@ -35,3 +35,14 @@ struct SearchResult: Codable, Hashable, Identifiable {
     var id: String { "\(nodeId)|\(kind)|\(label)|\(context)" }
 }
 struct SearchResponse: Codable { let results: [SearchResult] }
+
+// An analyze hit (a caller or callee). NodeId reuses the tree scheme (type:/member:) so results
+// navigate via the existing selection→decompile→scroll path.
+struct AnalyzeResult: Codable, Hashable, Identifiable {
+    let nodeId: String
+    let kind: String
+    let label: String
+    let context: String
+    var id: String { "\(nodeId)|\(kind)|\(label)|\(context)" }
+}
+struct AnalyzeResponse: Codable { let results: [AnalyzeResult] }
