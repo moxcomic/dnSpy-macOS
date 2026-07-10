@@ -62,6 +62,10 @@ struct WorkspaceView: View {
         .onChange(of: debug.currentExecution) { _, exec in
             if let exec { selection = exec.nodeId }   // jump to the stopped method; highlight follows via highlightLine
         }
+        // Variables refresh rides debug.state transitions. This relies on the real engine emitting
+        // paused -> running -> paused on a step (MonoDebugSession publishes Running before the pump's Paused,
+        // which also breaks SetState's same-state dedup) so onChange reliably fires clear() then refresh().
+        // (The fake session emits paused -> paused with no Running interlude; that path is test-only.)
         .onChange(of: debug.state) { _, s in
             if s == .paused { Task { await variables.refresh(threadId: debug.pausedThreadId ?? 1) } }
             else { variables.clear() }
