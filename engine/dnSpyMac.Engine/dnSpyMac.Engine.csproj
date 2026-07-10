@@ -12,5 +12,6 @@
     <PackageReference Include="dnlib" Version="4.4.0" />
     <PackageReference Include="ICSharpCode.Decompiler" Version="9.0.0" />
     <PackageReference Include="StreamJsonRpc" Version="2.19.27" />
+    <ProjectReference Include="..\vendor\Mono.Debugger.Soft\Mono.Debugger.Soft.csproj" />
   </ItemGroup>
 </Project>
