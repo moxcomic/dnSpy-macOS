@@ -9,6 +9,7 @@ struct WorkspaceView: View {
     @StateObject private var history = NavigationHistory()
     @StateObject private var search = SearchStore(engine: EngineClient.shared)
     @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
+    @StateObject private var inspector = InspectorStore(engine: EngineClient.shared)
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
     @State private var resizeStartHeight: CGFloat?
@@ -26,6 +27,7 @@ struct WorkspaceView: View {
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }
+            inspector.load(id)
             Task { await code.show(nodeId: id) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
@@ -39,7 +41,7 @@ struct WorkspaceView: View {
         } content: {
             codePane
         } detail: {
-            InspectorPlaceholder()
+            InspectorView(store: inspector, onNavigate: { id in selection = id })
         }
     }
 
@@ -137,12 +139,5 @@ struct WorkspaceView: View {
                 Task { await engine.load(paths: [url.path]) }
             }
         }
-    }
-}
-
-struct InspectorPlaceholder: View {
-    var body: some View {
-        VStack(alignment: .leading) { Text("Inspector").font(.headline) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).padding()
     }
 }

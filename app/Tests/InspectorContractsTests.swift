@@ -26,4 +26,22 @@ final class InspectorContractsTests: XCTestCase {
         XCTAssertEqual(br.totalSize, 14)
         XCTAssertEqual(Data(base64Encoded: br.base64), "hello".data(using: .utf8))
     }
+
+    // Through the live engine: inspecting PlayerController yields a Full Name row.
+    @MainActor
+    func testInspectorStoreLoadsTypeSections() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        await engine.load(paths: [TreeStoreTests.fixturePath()])
+
+        let hits = await engine.search(query: "PlayerController", kinds: ["type"], limit: 50)
+        let type = try XCTUnwrap(hits.first { $0.label == "PlayerController" })
+
+        let store = InspectorStore(engine: engine)
+        store.load(type.nodeId)
+        for _ in 0..<100 where store.result == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        let rows = store.result?.sections.flatMap(\.rows) ?? []
+        XCTAssertTrue(rows.contains { $0.label == "Full Name" && $0.value == "Sample.Game.PlayerController" })
+    }
 }
