@@ -46,3 +46,21 @@ struct AnalyzeResult: Codable, Hashable, Identifiable {
     var id: String { "\(nodeId)|\(kind)|\(label)|\(context)" }
 }
 struct AnalyzeResponse: Codable { let results: [AnalyzeResult] }
+
+// The metadata inspector's sectioned property bag. A row with refTarget navigates.
+struct InspectRow: Codable, Hashable, Identifiable {
+    let label: String
+    let value: String
+    let refTarget: String?
+    var id: String { "\(label)|\(value)|\(refTarget ?? "")" }
+}
+struct InspectSection: Codable, Hashable, Identifiable {
+    let heading: String
+    let rows: [InspectRow]
+    var id: String { heading }
+}
+struct InspectResult: Codable { let nodeId, title, subtitle: String; let sections: [InspectSection] }
+
+// A resource's metadata + decoded text (text resources only). Bytes come via `bytes`.
+struct ResourceResult: Codable { let name, kind: String; let size: Int; let contentType: String; let text: String? }
+struct BytesResult: Codable { let base64: String; let totalSize: Int }
