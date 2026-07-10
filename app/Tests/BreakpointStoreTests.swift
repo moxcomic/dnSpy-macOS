@@ -23,14 +23,24 @@ final class BreakpointStoreTests: XCTestCase {
         XCTAssertTrue(store.all[0].enabled)
         let resolved = store.all[0].resolvedLine
 
-        await store.toggle(typeNodeId: typeNodeId, line: resolved)   // click the marker line → removes it
+        // A distinct line resolves to a distinct later line — NO false dedup; breakpoints(forType:) sees both.
+        await store.toggle(typeNodeId: typeNodeId, line: resolved + 1)
+        XCTAssertEqual(store.all.count, 2)
+        XCTAssertGreaterThan(store.all[1].resolvedLine, resolved)
+        XCTAssertEqual(store.breakpoints(forType: typeNodeId).count, 2)
+
+        // Marker click on a resolved line removes exactly that breakpoint.
+        await store.toggle(typeNodeId: typeNodeId, line: resolved)
+        XCTAssertEqual(store.all.count, 1)
+        await store.toggle(typeNodeId: typeNodeId, line: store.all[0].resolvedLine)
         XCTAssertTrue(store.all.isEmpty)
 
-        await store.toggle(typeNodeId: typeNodeId, line: 1)          // re-add
-        await store.setEnabled(store.all[0], on: false)             // disable keeps the row, drops the id
-        XCTAssertFalse(store.all[0].enabled); XCTAssertNil(store.all[0].id)
-        await store.setEnabled(store.all[0], on: true)             // enable re-binds
-        XCTAssertTrue(store.all[0].enabled)
+        // disable keeps the row (engineId nil), enable re-binds (engineId non-nil), remove drops it.
+        await store.toggle(typeNodeId: typeNodeId, line: 1)
+        await store.setEnabled(store.all[0], on: false)
+        XCTAssertFalse(store.all[0].enabled); XCTAssertNil(store.all[0].engineId)
+        await store.setEnabled(store.all[0], on: true)
+        XCTAssertTrue(store.all[0].enabled); XCTAssertNotNil(store.all[0].engineId)
         await store.remove(store.all[0])
         XCTAssertTrue(store.all.isEmpty)
     }
