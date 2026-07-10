@@ -1,0 +1,46 @@
+using DnSpyMac.Engine;
+using DnSpyMac.Engine.Protocol;
+using dnlib.DotNet;
+using Xunit;
+
+namespace DnSpyMac.Engine.Tests;
+
+public class DebugTests
+{
+    private static string Fixture => Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "fixtures", "SampleLib", "bin", "Release", "net10.0", "SampleLib.dll"));
+
+    // In-process: DebugService enriches a raw frame to a navigable nodeId against the loaded workspace.
+    [Fact]
+    public void CallStack_enriches_frame_nodeId_for_loaded_assembly()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+
+        var fake = new FakeDebugSession { Frames = new[] { new RawFrame(0, "Move", "SampleLib", move.MDToken.Raw, 0) } };
+        var svc = new DebugService(ws, () => fake);
+        svc.Attach("x", 0);   // non-"fake" host → the injected factory (our seeded fake) is used, not the default
+        svc.Pause();
+        var frame = svc.CallStack(1).Frames.Single();
+        Assert.Equal(NodeId.Member(i, move.MDToken.Raw), frame.NodeId);
+    }
+
+    // End-to-end through the engine process (fake session): state events + call stack over the wire.
+    [Fact]
+    public async Task Fake_attach_pause_callstack_over_rpc()
+    {
+        await using var c = StdioClient.LaunchFakeDebug(out var states);
+        var attach = await c.Rpc.InvokeAsync<AttachResult>("debug/attach", new object[] { "fake", 0 });
+        Assert.True(attach.Ok);
+        await c.Rpc.InvokeAsync<bool>("debug/pause", Array.Empty<object>());
+        for (var k = 0; k < 100 && !states.Contains("paused"); k++) await Task.Delay(20);
+        Assert.Contains("running", states);
+        Assert.Contains("paused", states);
+        var cs = await c.Rpc.InvokeAsync<CallStackResult>("debug/callStack", new object[] { 1L });
+        Assert.Contains(cs.Frames, f => f.Method == "Move");
+        Assert.Contains(cs.Frames, f => f.Method == "Tick");
+    }
+}

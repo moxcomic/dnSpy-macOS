@@ -11,6 +11,7 @@ public sealed class RpcApi
     private readonly AnalyzeService _analyze;
     private readonly InspectService _inspect;
     private readonly ResourceService _resources;
+    private readonly DebugService _debug;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public RpcApi(Workspace ws)
@@ -21,6 +22,7 @@ public sealed class RpcApi
         _analyze = new AnalyzeService(ws);
         _inspect = new InspectService(ws);
         _resources = new ResourceService(ws);
+        _debug = new DebugService(ws);
     }
 
     private async Task<T> Guarded<T>(Func<T> op)
@@ -55,4 +57,19 @@ public sealed class RpcApi
 
     [JsonRpcMethod("bytes")]
     public Task<BytesResult> Bytes(string nodeId, long offset, int length) => Guarded(() => _resources.Bytes(nodeId, offset, length));
+
+    public void SetDebugNotify(Func<string, object?, Task> notify) => _debug.Notify = notify;
+
+    [JsonRpcMethod("debug/attach")]
+    public Task<AttachResult> DebugAttach(string host, int port) => Guarded(() => _debug.Attach(host, port));
+    [JsonRpcMethod("debug/detach")]
+    public Task<bool> DebugDetach() => Guarded(() => { _debug.Detach(); return true; });
+    [JsonRpcMethod("debug/pause")]
+    public Task<bool> DebugPause() => Guarded(() => { _debug.Pause(); return true; });
+    [JsonRpcMethod("debug/resume")]
+    public Task<bool> DebugResume() => Guarded(() => { _debug.Resume(); return true; });
+    [JsonRpcMethod("debug/threads")]
+    public Task<ThreadsResult> DebugThreads() => Guarded(() => _debug.Threads());
+    [JsonRpcMethod("debug/callStack")]
+    public Task<CallStackResult> DebugCallStack(long threadId) => Guarded(() => _debug.CallStack(threadId));
 }

@@ -14,5 +14,6 @@ var handler = new HeaderDelimitedMessageHandler(
     formatter);
 var rpc = new JsonRpc(handler);
 rpc.AddLocalRpcTarget(api);
+api.SetDebugNotify((method, arg) => rpc.NotifyAsync(method, arg));
 rpc.StartListening();
 await rpc.Completion;
