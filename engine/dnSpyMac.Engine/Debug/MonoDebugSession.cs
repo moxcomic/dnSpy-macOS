@@ -38,6 +38,7 @@ public sealed class MonoDebugSession : IDebugSession
         // declaring types load. Best-effort: a runtime that rejects the request must not fail the attach.
         try { _vm.CreateTypeLoadRequest().Enable(); } catch { }
         _stop = false;
+        _intentionallySuspended = false;   // robustness if this instance is ever reused for a fresh attach
         _pump = new Thread(Pump) { IsBackground = true, Name = "sdb-event-pump" };
         _pump.Start();
     }
@@ -93,7 +94,10 @@ public sealed class MonoDebugSession : IDebugSession
         var vm = _vm;
         if (vm is null) return;
         _intentionallySuspended = false;
-        try { vm.Resume(); } catch { }
+        // Fully continue: drain the SDB global suspend count to 0 (the manual/breakpoint suspend plus any
+        // incidental event-suspend the pump withheld while intentionally paused). vm.Resume() throws once
+        // the count is already 0, so the loop terminates; the cap guards against a never-throwing Resume.
+        for (int k = 0; k < 64; k++) { try { vm.Resume(); } catch { break; } }
         SetState(DebugState.Running, null);
     }
 
@@ -148,13 +152,12 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var vm = _vm;
         if (vm is null) return null;
-        // typeFullName is dnlib's ReflectionFullName (nested types use '+'); vm.GetTypes wants the SDB
-        // type-name form (nested types use '/'), so convert defensively. Flat/namespaced names are
-        // unchanged (a no-op for M2b-1's Debuggee); generic types (backtick arity) are a known limitation.
-        var sdbName = typeFullName.Replace('+', '/');
+        // vm.GetTypes wants the name in Assembly.GetType() form (nested types use '+'), which is exactly
+        // what dnlib's ReflectionFullName already produces — so pass typeFullName directly (no conversion).
+        // Nested/generic type names are only verified for flat types in M2b-1 (constructed generics TBD).
         try
         {
-            foreach (var type in vm.GetTypes(sdbName, false))   // empty when the type isn't loaded yet
+            foreach (var type in vm.GetTypes(typeFullName, false))   // empty when the type isn't loaded yet
                 foreach (var m in type.GetMethods())
                     if ((uint)m.MetadataToken == methodToken)   // token disambiguates overloads
                     {
