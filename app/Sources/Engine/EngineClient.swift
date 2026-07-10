@@ -115,6 +115,14 @@ final class EngineClient: ObservableObject {
         return (try? await c.invoke("debug/callStack", params: [threadId], as: CallStackResult.self))?.frames ?? []
     }
 
+    func setBreakpoint(nodeId: String, line: Int) async -> Breakpoint? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("debug/setBreakpoint", params: [nodeId, line], as: Breakpoint.self)
+    }
+    func clearBreakpoint(id: Int) async -> Bool {
+        (try? await conn?.invoke("debug/clearBreakpoint", params: [id], as: Bool.self)) ?? false
+    }
+
     /// Subscribe to engine→app debug/state notifications.
     func onDebugState(_ handler: @escaping @Sendable (DebugStateEvent) -> Void) async {
         await conn?.register("debug/state") { msg in
