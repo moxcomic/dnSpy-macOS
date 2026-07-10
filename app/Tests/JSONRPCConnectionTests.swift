@@ -71,4 +71,13 @@ final class JSONRPCConnectionTests: XCTestCase {
         let ra = try await a
         XCTAssertEqual(ra, "ok")
     }
+
+    func testDecodeDebugDTOs() throws {
+        let cs = try JSONDecoder().decode(CallStackResult.self, from:
+            #"{"frames":[{"index":0,"method":"Move","location":"SampleLib!Move +IL_0000","nodeId":"member:0:100663297"}]}"#.data(using: .utf8)!)
+        XCTAssertEqual(cs.frames.first?.method, "Move")
+        XCTAssertEqual(cs.frames.first?.nodeId, "member:0:100663297")
+        XCTAssertEqual(try JSONDecoder().decode(DebugStateEvent.self, from:
+            #"{"state":"paused","threadId":1}"#.data(using: .utf8)!).state, .paused)
+    }
 }

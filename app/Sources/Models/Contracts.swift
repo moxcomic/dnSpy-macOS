@@ -64,3 +64,15 @@ struct InspectResult: Codable { let nodeId, title, subtitle: String; let section
 // A resource's metadata + decoded text (text resources only). Bytes come via `bytes`.
 struct ResourceResult: Codable { let name, kind: String; let size: Int; let contentType: String; let text: String? }
 struct BytesResult: Codable { let base64: String; let totalSize: Int }
+
+// Debugging (M2a).
+struct AttachResult: Codable { let ok: Bool; let error: String? }
+struct DebugThread: Codable, Hashable, Identifiable { let id: Int; let name: String }
+struct DebugFrame: Codable, Hashable, Identifiable {
+    let index: Int; let method: String; let location: String; let nodeId: String?
+    var id: Int { index }
+}
+struct ThreadsResult: Codable { let threads: [DebugThread] }
+struct CallStackResult: Codable { let frames: [DebugFrame] }
+enum DebugState: String, Codable { case disconnected, connecting, running, paused, exited }
+struct DebugStateEvent: Codable { let state: DebugState; let threadId: Int? }
