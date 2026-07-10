@@ -38,6 +38,12 @@ Vendored for dnSpy-macOS to provide the Mono Soft-Debugger (SDB) client used by
       now throw if called; they are not used for attach — `Connect` is the supported entry point.
   - **`StringMirror.cs`** — replaced the Mono-internal `Locale.GetText(msg)` (an i18n passthrough
     absent on .NET) in `GetChars(...)` with the literal English message.
+  - **`Connection.cs`** (the `Send(...)` reply-callback dispatch) — replaced
+    `cb.BeginInvoke(r, null, null)` (delegate-APM, throws `PlatformNotSupportedException` on .NET
+    Core+; runs on the receiver thread for every async reply — otherwise kills `GetThreads`/`GetFrames`,
+    i.e. the whole call-stack path) with `ThreadPool.QueueUserWorkItem(_ => { try { cb(r); } catch { } })`.
+    Same off-thread fire-and-forget semantics via a supported API; same class of fix as the
+    `VirtualMachineManager` Begin/EndConnect patch.
 
 No file in the must-keep (attach + callstack) set was excluded or gutted; the escape-hatch trigger
 was not hit. The stable public API contract (`VirtualMachineManager.Connect`, `VirtualMachine`

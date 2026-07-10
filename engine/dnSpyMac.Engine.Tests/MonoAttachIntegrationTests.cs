@@ -41,6 +41,7 @@ public class MonoAttachIntegrationTests
             """);
 
         Process? target = null;
+        MonoDebugSession? session = null;
         try
         {
             var compile = Process.Start(new ProcessStartInfo(mcs, $"-debug -out:\"{exe}\" \"{src}\"") { UseShellExecute = false })!;
@@ -51,12 +52,12 @@ public class MonoAttachIntegrationTests
                 $"--debugger-agent=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port} \"{exe}\"")
                 { UseShellExecute = false })!;
 
-            var session = new MonoDebugSession();
+            session = new MonoDebugSession();
             // Retry connect briefly while the agent opens its socket.
             for (int i = 0; ; i++)
             {
                 try { session.Attach("127.0.0.1", port); break; }
-                catch when (i < 50) { Thread.Sleep(100); }
+                catch (System.Net.Sockets.SocketException) when (i < 50) { Thread.Sleep(100); }
             }
 
             Assert.True(Spin(() => session.State == DebugState.Running), "did not reach Running");
@@ -101,6 +102,7 @@ public class MonoAttachIntegrationTests
         }
         finally
         {
+            try { session?.Dispose(); } catch { }
             try { target?.Kill(true); } catch { }
             try { Directory.Delete(dir, true); } catch { }
         }
