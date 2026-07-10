@@ -5,6 +5,7 @@ struct DebugPanel: View {
     @ObservedObject var store: DebugStore
     var onNavigate: (String) -> Void
     var onClose: () -> Void
+    var onSelectFrame: (DebugFrame) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,7 +35,7 @@ struct DebugPanel: View {
                     Spacer()
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { if let id = frame.nodeId { onNavigate(id) } }
+                .onTapGesture { if let id = frame.nodeId { onNavigate(id) }; onSelectFrame(frame) }
             }
         }
         .task { await store.subscribe() }
