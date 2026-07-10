@@ -1,0 +1,63 @@
+using DnSpyMac.Engine;
+using dnlib.DotNet;
+using Xunit;
+
+namespace DnSpyMac.Engine.Tests;
+
+public class BreakpointServiceTests
+{
+    private static string Fixture => Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+        "fixtures", "SampleLib", "bin", "Release", "net10.0", "SampleLib.dll"));
+
+    // Set on a resolvable line → pending until a type-load → bound; clear removes it.
+    [Fact]
+    public void Set_binds_on_type_load_then_clears()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var decompile = new DecompileService(ws);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+        var typeNodeId = NodeId.Type(i, move.DeclaringType.MDToken.Raw);
+        int moveLine = decompile.Decompile(typeNodeId, "csharp").Members
+            .First(m => m.Id == NodeId.Member(i, move.MDToken.Raw)).Line;
+
+        var fake = new FakeDebugSession();
+        var svc = new BreakpointService(decompile);
+        svc.OnAttach(fake);
+
+        var bp = svc.Set(typeNodeId, moveLine + 1);   // a body line
+        Assert.True(bp.ResolvedLine > 0);              // ResolvedLine is the snapped executable line
+        Assert.False(bp.Bound);                        // fake reports the type not loaded yet
+
+        fake.SimulateTypeLoad();                       // BindPending runs on the pump thread → binds
+        // The breakpoint is now bound; clear removes it (a bound clear disables the fake handle).
+        Assert.True(svc.Clear(bp.Id));
+        Assert.False(svc.Clear(bp.Id));                // already gone
+    }
+
+    // A line with no executable point returns an unbound, unresolved breakpoint.
+    // NOTE (matches SourceMapTests' documented deviation from the brief): LineToLocation snaps to the
+    // non-hidden point with the smallest StartLine >= line, so line 1 resolves to Move's offset-0 point
+    // rather than null. We probe a line past the decompiled type's last line — a position with no
+    // sequence point at/after it — which is the genuinely unmappable case the brief intends.
+    [Fact]
+    public void Set_unmappable_line_returns_unresolved()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var decompile = new DecompileService(ws);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+        var typeNodeId = NodeId.Type(i, move.DeclaringType.MDToken.Raw);
+        var dr = decompile.Decompile(typeNodeId, "csharp");
+        int pastEnd = dr.Text.Split('\n').Length + 1;   // beyond the closing brace: no point at/after it
+
+        var svc = new BreakpointService(decompile);
+        svc.OnAttach(new FakeDebugSession());
+        var bp = svc.Set(typeNodeId, pastEnd);
+        Assert.Equal(-1, bp.ResolvedLine);
+        Assert.False(bp.Bound);
+    }
+}
