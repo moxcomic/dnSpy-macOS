@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Mono.Debugger.Soft</AssemblyName>
+    <RootNamespace>Mono.Debugger.Soft</RootNamespace>
+    <!-- Vendored Mono-era code: relax the modern-strictness knobs so foreign source compiles clean
+         and its warnings stay out of the engine's own build. -->
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- DataConverter.cs gates its static BE/LE helpers (FloatFromBE/DoubleFromBE/GetBytesBE, used by
+         Connection.cs) behind this symbol, exactly as mono/mono defines it when building this file. -->
+    <DefineConstants>$(DefineConstants);MONO_DATACONVERTER_STATIC_METHODS</DefineConstants>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Base list is verbatim from the task brief; the trailing three are the only other warning codes
+         this vendored source emits on net10.0 (obsolete formatter-serialization attrs / UTF7 / the C# 14
+         'field' keyword) — all benign Mono-era noise, suppressed so the lib compiles fully clean. -->
+    <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0472;CS0618;CS0649;CS0067;CS0108;CS0114;CS0162;CS1591;CS1998;SYSLIB0011;CS9258;SYSLIB0001;SYSLIB0050</NoWarn>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
