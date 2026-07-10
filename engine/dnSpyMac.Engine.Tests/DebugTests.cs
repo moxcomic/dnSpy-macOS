@@ -79,10 +79,23 @@ public class DebugTests
         svc.Attach("x", 0);                 // injected fake session
         var bp = svc.SetBreakpoint(typeNodeId, moveLine + 1);
         Assert.True(bp.ResolvedLine > 0);
+        Assert.Equal(0, fake.BoundBreakpointCount);   // pending: declaring type not loaded yet
 
-        fake.SimulateTypeLoad();            // binds the pending breakpoint
+        fake.SimulateTypeLoad();            // OnAttach subscribed TypeLoaded → BindPending binds it
+        Assert.Equal(1, fake.BoundBreakpointCount);   // pins the DebugService.Attach → OnAttach wiring
         fake.SimulateHit(new RawFrame(0, "Move", "SampleLib", loc.Value.methodToken, loc.Value.ilOffset));
         var top = svc.CallStack(1).Frames[0];
         Assert.Equal(expectedLine, top.Line);
+    }
+
+    // Production default (no DecompileService injected): breakpoint ops are inert, not crashing.
+    [Fact]
+    public void Breakpoint_ops_are_inert_without_decompile()
+    {
+        var svc = new DebugService(new Workspace());   // no decompile → _breakpoints is null
+        var bp = svc.SetBreakpoint("type:0:2", 5);
+        Assert.Equal(-1, bp.ResolvedLine);
+        Assert.False(bp.Bound);
+        Assert.False(svc.ClearBreakpoint(1));
     }
 }

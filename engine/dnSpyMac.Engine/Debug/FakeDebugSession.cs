@@ -39,6 +39,7 @@ public sealed class FakeDebugSession : IDebugSession
     public void ClearBreakpoint(object handle) { }
 
     // Test hooks:
+    public int BoundBreakpointCount => _bps.Count;   // SetBreakpoint calls that returned a handle (actually bound)
     public void SimulateTypeLoad() { _typesLoaded = true; TypeLoaded?.Invoke(); }
     public void SimulateHit(RawFrame top) { Frames = new[] { top }; Set(DebugState.Paused, 1); }
 
