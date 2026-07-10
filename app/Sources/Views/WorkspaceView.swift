@@ -10,6 +10,9 @@ struct WorkspaceView: View {
     @StateObject private var search = SearchStore(engine: EngineClient.shared)
     @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
     @StateObject private var inspector = InspectorStore(engine: EngineClient.shared)
+    @StateObject private var debug = DebugStore(engine: EngineClient.shared)
+    @State private var drawerMode = "analyzer"
+    @State private var debugPresented = false
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
     @State private var resizeStartHeight: CGFloat?
@@ -19,7 +22,7 @@ struct WorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             splitView
-            analyzerDrawer
+            bottomDrawer
         }
         .background { navigationShortcuts }
         .overlay { quickOpenOverlay }
@@ -45,8 +48,8 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder private var analyzerDrawer: some View {
-        if analyzer.isPresented {
+    @ViewBuilder private var bottomDrawer: some View {
+        if analyzer.isPresented || debugPresented {
             Divider()
                 .frame(height: 3).contentShape(Rectangle())
                 .gesture(
@@ -58,8 +61,16 @@ struct WorkspaceView: View {
                         }
                         .onEnded { _ in resizeStartHeight = nil }
                 )
-            AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
-                .frame(height: analyzer.panelHeight)
+            VStack(spacing: 0) {
+                Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug") }
+                    .pickerStyle(.segmented).frame(width: 200).padding(.vertical, 4)
+                if drawerMode == "debug" {
+                    DebugPanel(store: debug, onNavigate: { id in selection = id })
+                } else {
+                    AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
+                }
+            }
+            .frame(height: analyzer.panelHeight)
         }
     }
 
@@ -78,7 +89,7 @@ struct WorkspaceView: View {
                 .pickerStyle(.segmented).padding(.horizontal, 8).padding(.top, 6)
             if navigatorMode == "explorer" {
                 AssemblyTreeView(store: store, selection: $selection,
-                                 onAnalyze: { node in analyzer.analyze(nodeId: node.id, label: node.label, kind: node.kind) })
+                                 onAnalyze: { node in drawerMode = "analyzer"; analyzer.analyze(nodeId: node.id, label: node.label, kind: node.kind) })
                     .overlay { if store.roots.isEmpty { dropHint } }
             } else {
                 SearchSidebarView(store: search, selection: $selection)
@@ -122,6 +133,8 @@ struct WorkspaceView: View {
             .keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
         Button("") { analyzeSelection() }
             .keyboardShortcut("a", modifiers: [.command, .option]).hidden()
+        Button("") { debugPresented = true; drawerMode = "debug" }
+            .keyboardShortcut("d", modifiers: [.command, .option]).hidden()
     }
 
     private var dropHint: some View {
@@ -131,6 +144,7 @@ struct WorkspaceView: View {
 
     private func analyzeSelection() {
         guard let id = selection, let item = store.find(id) else { return }
+        drawerMode = "analyzer"
         analyzer.analyze(nodeId: item.node.id, label: item.node.label, kind: item.node.kind)
     }
 

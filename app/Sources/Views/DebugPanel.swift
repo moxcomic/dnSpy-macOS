@@ -1,0 +1,50 @@
+import SwiftUI
+
+/// Bottom-drawer debug panel: connection controls + a navigable call stack.
+struct DebugPanel: View {
+    @ObservedObject var store: DebugStore
+    var onNavigate: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(store.state.rawValue.capitalized).font(.subheadline).frame(width: 92, alignment: .leading)
+                TextField("host", text: $store.host).frame(width: 110).textFieldStyle(.roundedBorder)
+                TextField("port", text: $store.port).frame(width: 60).textFieldStyle(.roundedBorder)
+                if store.state == .disconnected {
+                    Button("Attach") { Task { await store.attach() } }
+                } else {
+                    Button("Detach") { Task { await store.detach() } }
+                }
+                Button("Pause") { Task { await store.pause() } }.disabled(store.state != .running)
+                Button("Resume") { Task { await store.resume() } }.disabled(store.state != .paused)
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            if let err = store.attachError { Text(err).foregroundStyle(.red).font(.caption).padding(.horizontal, 10) }
+            Divider()
+            List(store.callStack) { frame in
+                HStack {
+                    Text("\(frame.index)").foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                    Text(frame.method)
+                    Text(frame.location).foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { if let id = frame.nodeId { onNavigate(id) } }
+            }
+        }
+        .task { await store.subscribe() }
+    }
+
+    private var color: Color {
+        switch store.state {
+        case .paused: return .orange
+        case .running: return .green
+        case .connecting: return .yellow
+        case .exited: return .red
+        case .disconnected: return .gray
+        }
+    }
+}
