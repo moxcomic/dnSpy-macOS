@@ -55,4 +55,34 @@ public class DebugTests
         svc.Attach("x", 0);
         Assert.Null(svc.CallStack(1).Frames.Single().NodeId);
     }
+
+    // In-process, no VM: set a breakpoint, then a fake type-load + hit reports the mapped source line
+    // on the top frame (exercises BreakpointService binding + FrameInfo.Line enrichment end to end).
+    [Fact]
+    public void Breakpoint_hit_reports_frame_line()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var decompile = new DecompileService(ws);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+        var typeNodeId = NodeId.Type(i, move.DeclaringType.MDToken.Raw);
+        int moveLine = decompile.Decompile(typeNodeId, "csharp").Members
+            .First(m => m.Id == NodeId.Member(i, move.MDToken.Raw)).Line;
+
+        var loc = decompile.LineToLocation(typeNodeId, moveLine + 1);
+        Assert.NotNull(loc);
+        int expectedLine = decompile.LocationToLine(i, loc!.Value.methodToken, loc.Value.ilOffset);
+
+        var fake = new FakeDebugSession();
+        var svc = new DebugService(ws, () => fake, decompile);
+        svc.Attach("x", 0);                 // injected fake session
+        var bp = svc.SetBreakpoint(typeNodeId, moveLine + 1);
+        Assert.True(bp.ResolvedLine > 0);
+
+        fake.SimulateTypeLoad();            // binds the pending breakpoint
+        fake.SimulateHit(new RawFrame(0, "Move", "SampleLib", loc.Value.methodToken, loc.Value.ilOffset));
+        var top = svc.CallStack(1).Frames[0];
+        Assert.Equal(expectedLine, top.Line);
+    }
 }
