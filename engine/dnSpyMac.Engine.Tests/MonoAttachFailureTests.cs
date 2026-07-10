@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DnSpyMac.Engine;
 using Xunit;
 

@@ -24,8 +24,7 @@ public sealed class MonoDebugSession : IDebugSession
     // @MainActor hop) — no locking is added there.
     private void SetState(DebugState s, long? tid)
     {
-        lock (_gate) { if (State == s) return; State = s; }
-        StateChanged?.Invoke(s, tid);
+        lock (_gate) { if (State == s) return; State = s; StateChanged?.Invoke(s, tid); }
     }
 
     public void Attach(string host, int port)
@@ -55,6 +54,7 @@ public sealed class MonoDebugSession : IDebugSession
                     switch (e)
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
+                        case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
                         case StepEvent se: SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
                         case BreakpointEvent be: SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
@@ -90,32 +90,40 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var vm = _vm;
         if (vm is null) return Array.Empty<ThreadInfo>();
-        var list = new List<ThreadInfo>();
-        foreach (var t in vm.GetThreads()) list.Add(new ThreadInfo(t.ThreadId, SafeName(t)));
-        return list;
+        try
+        {
+            var list = new List<ThreadInfo>();
+            foreach (var t in vm.GetThreads()) list.Add(new ThreadInfo(t.ThreadId, SafeName(t)));
+            return list;
+        }
+        catch { return Array.Empty<ThreadInfo>(); }
     }
 
     public IReadOnlyList<RawFrame> CallStack(long threadId)
     {
         var vm = _vm;
         if (vm is null) return Array.Empty<RawFrame>();
-        ThreadMirror? thread = null;
-        foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
-        if (thread is null) return Array.Empty<RawFrame>();
-        var raw = new List<RawFrame>();
-        var frames = thread.GetFrames();
-        for (int i = 0; i < frames.Length; i++)
+        try
         {
-            var f = frames[i];
-            var m = f.Method;
-            string method = m?.Name ?? "?";
-            string asm = ""; uint token = 0; int off;
-            try { asm = m?.DeclaringType?.Assembly?.GetName()?.Name ?? ""; } catch { }
-            try { token = (uint)(m?.MetadataToken ?? 0); } catch { }
-            try { off = f.ILOffset; } catch { off = -1; }
-            raw.Add(new RawFrame(i, method, asm, token, off));
+            ThreadMirror? thread = null;
+            foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
+            if (thread is null) return Array.Empty<RawFrame>();
+            var raw = new List<RawFrame>();
+            var frames = thread.GetFrames();
+            for (int i = 0; i < frames.Length; i++)
+            {
+                var f = frames[i];
+                var m = f.Method;
+                string method = m?.Name ?? "?";
+                string asm = ""; uint token = 0; int off;
+                try { asm = m?.DeclaringType?.Assembly?.GetName()?.Name ?? ""; } catch { }
+                try { token = (uint)(m?.MetadataToken ?? 0); } catch { }
+                try { off = f.ILOffset; } catch { off = -1; }
+                raw.Add(new RawFrame(i, method, asm, token, off));
+            }
+            return raw;
         }
-        return raw;
+        catch { return Array.Empty<RawFrame>(); }
     }
 
     public void Detach()
