@@ -26,7 +26,10 @@ final class DebugStore: ObservableObject {
         switch ev.state {
         case .paused:
             let tid = ev.threadId ?? 1
-            Task { threads = await engine.debugThreads(); callStack = await engine.debugCallStack(threadId: tid) }
+            Task {
+                let t = await engine.debugThreads(); let cs = await engine.debugCallStack(threadId: tid)
+                if state == .paused { threads = t; callStack = cs }   // ignore if we resumed meanwhile
+            }
         case .running, .disconnected, .exited:
             threads = []; callStack = []
         case .connecting:

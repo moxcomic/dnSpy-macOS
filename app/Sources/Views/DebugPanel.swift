@@ -4,6 +4,7 @@ import SwiftUI
 struct DebugPanel: View {
     @ObservedObject var store: DebugStore
     var onNavigate: (String) -> Void
+    var onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +21,7 @@ struct DebugPanel: View {
                 Button("Pause") { Task { await store.pause() } }.disabled(store.state != .running)
                 Button("Resume") { Task { await store.resume() } }.disabled(store.state != .paused)
                 Spacer()
+                Button { onClose() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Close")
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             if let err = store.attachError { Text(err).foregroundStyle(.red).font(.caption).padding(.horizontal, 10) }

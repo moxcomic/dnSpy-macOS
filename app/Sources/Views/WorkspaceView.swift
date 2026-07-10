@@ -33,6 +33,8 @@ struct WorkspaceView: View {
             inspector.load(id)
             Task { await code.show(nodeId: isDecompilable(id) ? id : nil) }
         }
+        .onChange(of: analyzer.isPresented) { _, on in if !on && debugPresented { drawerMode = "debug" } }
+        .onChange(of: debugPresented) { _, on in if !on && analyzer.isPresented { drawerMode = "analyzer" } }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
@@ -65,7 +67,7 @@ struct WorkspaceView: View {
                 Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug") }
                     .pickerStyle(.segmented).frame(width: 200).padding(.vertical, 4)
                 if drawerMode == "debug" {
-                    DebugPanel(store: debug, onNavigate: { id in selection = id })
+                    DebugPanel(store: debug, onNavigate: { id in selection = id }, onClose: { debugPresented = false })
                 } else {
                     AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
                 }
@@ -133,7 +135,7 @@ struct WorkspaceView: View {
             .keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
         Button("") { analyzeSelection() }
             .keyboardShortcut("a", modifiers: [.command, .option]).hidden()
-        Button("") { debugPresented = true; drawerMode = "debug" }
+        Button("") { debugPresented.toggle(); if debugPresented { drawerMode = "debug" } }
             .keyboardShortcut("d", modifiers: [.command, .option]).hidden()
     }
 
