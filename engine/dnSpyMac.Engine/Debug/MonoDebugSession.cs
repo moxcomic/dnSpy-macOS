@@ -142,6 +142,185 @@ public sealed class MonoDebugSession : IDebugSession
         try { vm.Resume(); } catch { }
     }
 
+    // Ordered roots of a frame: `this` (instance methods, non-null) then the visible variables. Rebuilt
+    // deterministically so a handle's R<i> maps to the same root on re-resolution within a pause. Shared
+    // with ExpandValue.
+    private List<(string name, Value value)> BuildRoots(StackFrame frame)
+    {
+        var roots = new List<(string, Value)>();
+        try { if (!frame.Method.IsStatic) { var t = frame.GetThis(); if (t != null) roots.Add(("this", t)); } } catch { }
+        try
+        {
+            foreach (var v in frame.GetVisibleVariables())
+            {
+                try { roots.Add((v.Name, frame.GetValue(v))); } catch { /* skip this local; keep the rest */ }
+            }
+        }
+        catch { }
+        return roots;
+    }
+
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
+    {
+        var vm = _vm;
+        if (vm is null) return Array.Empty<LocalInfo>();
+        try
+        {
+            ThreadMirror? thread = null;
+            foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
+            if (thread is null) return Array.Empty<LocalInfo>();
+            var frames = thread.GetFrames();
+            if (frameIndex < 0 || frameIndex >= frames.Length) return Array.Empty<LocalInfo>();
+            var roots = BuildRoots(frames[frameIndex]);
+            var list = new List<LocalInfo>();
+            for (int i = 0; i < roots.Count; i++)
+            {
+                var (disp, type, kids) = Format(roots[i].value);
+                list.Add(new LocalInfo(roots[i].name, disp, type, kids, $"{threadId}/{frameIndex}/R{i}"));
+            }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // TypeMirror of an object/struct value (null for anything else).
+    private static TypeMirror? TypeOf(Value v) => v switch { ObjectMirror o => o.Type, StructMirror s => s.Type, _ => null };
+
+    // Read instance field `f` from an object (GetValue) or struct (by-name indexer). INVOKE-FREE.
+    private static Value? ReadField(Value v, FieldInfoMirror f)
+        => v switch { ObjectMirror o => o.GetValue(f), StructMirror s => s[f.Name], _ => null };
+
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle)
+    {
+        var vm = _vm;
+        if (vm is null || string.IsNullOrEmpty(handle)) return Array.Empty<LocalInfo>();
+        try
+        {
+            var parts = handle.Split('/');
+            if (parts.Length < 3) return Array.Empty<LocalInfo>();
+            long threadId = long.Parse(parts[0]);
+            int frameIndex = int.Parse(parts[1]);
+
+            ThreadMirror? thread = null;
+            foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
+            if (thread is null) return Array.Empty<LocalInfo>();
+            var frames = thread.GetFrames();
+            if (frameIndex < 0 || frameIndex >= frames.Length) return Array.Empty<LocalInfo>();
+            var roots = BuildRoots(frames[frameIndex]);
+
+            // Walk the steps to the target value.
+            Value? cur = null;
+            for (int p = 2; p < parts.Length; p++)
+            {
+                var step = parts[p];
+                if (step.Length < 2) return Array.Empty<LocalInfo>();
+                if (!int.TryParse(step.Substring(1), out int idx)) return Array.Empty<LocalInfo>();
+                switch (step[0])
+                {
+                    case 'R':
+                        if (idx < 0 || idx >= roots.Count) return Array.Empty<LocalInfo>();
+                        cur = roots[idx].value; break;
+                    case 'F':
+                        var ft = TypeOf(cur!); if (ft is null) return Array.Empty<LocalInfo>();
+                        var fields = InstanceFields(ft); if (idx < 0 || idx >= fields.Length) return Array.Empty<LocalInfo>();
+                        cur = ReadField(cur!, fields[idx]); break;
+                    case 'I':
+                        if (cur is not ArrayMirror wa || idx < 0 || idx >= wa.Length) return Array.Empty<LocalInfo>();
+                        cur = wa.GetValues(idx, 1)[0]; break;
+                    default: return Array.Empty<LocalInfo>();
+                }
+            }
+
+            // Enumerate one level of children of `cur`.
+            var list = new List<LocalInfo>();
+            if (cur is ArrayMirror a)
+            {
+                int n = Math.Min(a.Length, 100);
+                var vals = a.GetValues(0, n);
+                for (int i = 0; i < n; i++)
+                {
+                    var (disp, type, kids) = Format(vals[i]);
+                    list.Add(new LocalInfo($"[{i}]", disp, type, kids, $"{handle}/I{i}"));
+                }
+                if (a.Length > 100) list.Add(new LocalInfo("…", $"({a.Length - 100} more)", "", false, ""));
+            }
+            else if (cur is StringMirror || cur is EnumMirror || cur is PrimitiveValue)
+            {
+                // leaves — no children
+            }
+            else if (TypeOf(cur!) is TypeMirror t2)
+            {
+                var fields = InstanceFields(t2);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    (string disp, string type, bool kids) c;
+                    try { c = Format(ReadField(cur!, fields[i])!); } catch { c = ("<unavailable>", "", false); }
+                    list.Add(new LocalInfo(fields[i].Name, c.disp, c.type, c.kids, $"{handle}/F{i}"));
+                }
+            }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // C#-style display name of a runtime type (falls back to full name / "?").
+    private static string TypeName(TypeMirror t)
+    {
+        try { return t?.CSharpName ?? t?.FullName ?? "?"; } catch { return "?"; }
+    }
+
+    // Quote + bound a string value for display.
+    private static string Quote(string s)
+    {
+        s ??= "";
+        if (s.Length > 200) s = s.Substring(0, 200) + "…";
+        return "\"" + s + "\"";
+    }
+
+    // Instance (non-static) fields of a type, in metadata order — the tree shows these; statics are skipped.
+    private static FieldInfoMirror[] InstanceFields(TypeMirror t)
+    {
+        var list = new List<FieldInfoMirror>();
+        try { foreach (var f in t.GetFields()) if (!f.IsStatic) list.Add(f); } catch { }
+        return list.ToArray();
+    }
+
+    // Format a value structurally — INVOKE-FREE (dedicated wire reads only, never BeginInvokeMethod).
+    // Subtype-first: String/Array before Object, Enum before Struct.
+    private (string display, string type, bool hasChildren) Format(Value v)
+    {
+        try
+        {
+            switch (v)
+            {
+                case null:
+                    return ("null", "", false);
+                case PrimitiveValue pv:
+                    if (pv.Value is null) return ("null", "", false);
+                    string lit = pv.Value switch
+                    {
+                        bool b => b ? "true" : "false",
+                        char c => "'" + c + "'",
+                        _ => (pv.Value is IFormattable __f ? __f.ToString(null, System.Globalization.CultureInfo.InvariantCulture) : pv.Value.ToString()) ?? "null",
+                    };
+                    return (lit, pv.Value.GetType().Name, false);
+                case StringMirror sm:
+                    return (Quote(sm.Value), "string", false);
+                case ArrayMirror am:
+                    return ($"{TypeName(am.Type)}[{am.Length}]", TypeName(am.Type), am.Length > 0);
+                case EnumMirror em:
+                    return (em.StringValue, TypeName(em.Type), false);
+                case ObjectMirror om:
+                    return ("{" + TypeName(om.Type) + "}", TypeName(om.Type), InstanceFields(om.Type).Length > 0);
+                case StructMirror st:
+                    return ("{" + TypeName(st.Type) + "}", TypeName(st.Type), InstanceFields(st.Type).Length > 0);
+                default:
+                    return ("<unknown>", "", false);
+            }
+        }
+        catch { return ("<unavailable>", "", false); }
+    }
+
     public IReadOnlyList<ThreadInfo> Threads()
     {
         var vm = _vm;

@@ -61,6 +61,11 @@ public sealed class DebugService
         return new CallStackResult(frames.Select(Enrich).ToArray());
     }
 
+    public LocalsResult Locals(long threadId, int frameIndex)
+        => new((_session?.Locals(threadId, frameIndex) ?? Array.Empty<LocalInfo>()).ToArray());
+    public LocalsResult ExpandValue(string handle)
+        => new((_session?.ExpandValue(handle) ?? Array.Empty<LocalInfo>()).ToArray());
+
     // Fence out any late events (bump generation), dispose, and clear the current session.
     private void Teardown()
     {

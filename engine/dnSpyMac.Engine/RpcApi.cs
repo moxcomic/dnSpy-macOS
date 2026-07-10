@@ -79,6 +79,10 @@ public sealed class RpcApi
     public Task<ThreadsResult> DebugThreads() => Guarded(() => _debug.Threads());
     [JsonRpcMethod("debug/callStack")]
     public Task<CallStackResult> DebugCallStack(long threadId) => Guarded(() => _debug.CallStack(threadId));
+    [JsonRpcMethod("debug/locals")]
+    public Task<LocalsResult> DebugLocals(long threadId, int frameIndex) => Guarded(() => _debug.Locals(threadId, frameIndex));
+    [JsonRpcMethod("debug/expandValue")]
+    public Task<LocalsResult> DebugExpandValue(string handle) => Guarded(() => _debug.ExpandValue(handle));
     [JsonRpcMethod("debug/setBreakpoint")]
     public Task<Breakpoint> DebugSetBreakpoint(string nodeId, int line) => Guarded(() => _debug.SetBreakpoint(nodeId, line));
     [JsonRpcMethod("debug/clearBreakpoint")]
