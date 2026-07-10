@@ -146,6 +146,64 @@ public sealed class MonoDebugSession : IDebugSession
     public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => throw new NotImplementedException("locals not implemented yet");
     public IReadOnlyList<LocalInfo> ExpandValue(string handle) => throw new NotImplementedException("expandValue not implemented yet");
 
+    // C#-style display name of a runtime type (falls back to full name / "?").
+    private static string TypeName(TypeMirror t)
+    {
+        try { return t?.CSharpName ?? t?.FullName ?? "?"; } catch { return "?"; }
+    }
+
+    // Quote + bound a string value for display.
+    private static string Quote(string s)
+    {
+        s ??= "";
+        if (s.Length > 200) s = s.Substring(0, 200) + "…";
+        return "\"" + s + "\"";
+    }
+
+    // Instance (non-static) fields of a type, in metadata order — the tree shows these; statics are skipped.
+    private static FieldInfoMirror[] InstanceFields(TypeMirror t)
+    {
+        var list = new List<FieldInfoMirror>();
+        try { foreach (var f in t.GetFields()) if (!f.IsStatic) list.Add(f); } catch { }
+        return list.ToArray();
+    }
+
+    // Format a value structurally — INVOKE-FREE (dedicated wire reads only, never BeginInvokeMethod).
+    // Subtype-first: String/Array before Object, Enum before Struct.
+    private (string display, string type, bool hasChildren) Format(Value v)
+    {
+        try
+        {
+            switch (v)
+            {
+                case null:
+                    return ("null", "", false);
+                case PrimitiveValue pv:
+                    if (pv.Value is null) return ("null", "", false);
+                    string lit = pv.Value switch
+                    {
+                        bool b => b ? "true" : "false",
+                        char c => "'" + c + "'",
+                        _ => pv.Value.ToString() ?? "null",
+                    };
+                    return (lit, pv.Value.GetType().Name, false);
+                case StringMirror sm:
+                    return (Quote(sm.Value), "string", false);
+                case ArrayMirror am:
+                    return ($"{TypeName(am.Type)}[{am.Length}]", TypeName(am.Type), am.Length > 0);
+                case EnumMirror em:
+                    return (em.StringValue, TypeName(em.Type), false);
+                case ObjectMirror om:
+                    return ("{" + TypeName(om.Type) + "}", TypeName(om.Type), InstanceFields(om.Type).Length > 0);
+                case StructMirror st:
+                    return ("{" + TypeName(st.Type) + "}", TypeName(st.Type), InstanceFields(st.Type).Length > 0);
+                default:
+                    return ("<unknown>", "", false);
+            }
+        }
+        catch { return ("<unavailable>", "", false); }
+    }
+
     public IReadOnlyList<ThreadInfo> Threads()
     {
         var vm = _vm;
