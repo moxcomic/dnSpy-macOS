@@ -21,6 +21,12 @@ struct DebugPanel: View {
                 }
                 Button("Pause") { Task { await store.pause() } }.disabled(store.state != .running)
                 Button("Resume") { Task { await store.resume() } }.disabled(store.state != .paused)
+                Button { Task { await store.step("into") } } label: { Image(systemName: "arrow.down.to.line") }
+                    .disabled(store.state != .paused).help("Step Into")
+                Button { Task { await store.step("over") } } label: { Image(systemName: "arrow.right.to.line") }
+                    .disabled(store.state != .paused).help("Step Over")
+                Button { Task { await store.step("out") } } label: { Image(systemName: "arrow.up.to.line") }
+                    .disabled(store.state != .paused).help("Step Out")
                 Spacer()
                 Button { onClose() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Close")
             }

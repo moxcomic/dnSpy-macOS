@@ -48,6 +48,7 @@ public sealed class DebugService
     public void Detach() { try { _session?.Detach(); } catch { } Teardown(); }
     public void Pause() { try { _session?.Suspend(); } catch { } }
     public void Resume() { try { _session?.Resume(); } catch { } }
+    public void Step(long threadId, StepKind kind) { try { _session?.Step(threadId, kind); } catch { } }
 
     public Breakpoint SetBreakpoint(string nodeId, int line) => _breakpoints?.Set(nodeId, line) ?? new Breakpoint(0, -1, false);
     public bool ClearBreakpoint(int id) => _breakpoints?.Clear(id) ?? false;

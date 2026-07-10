@@ -106,6 +106,10 @@ final class EngineClient: ObservableObject {
     func pause() async { _ = try? await conn?.invoke("debug/pause", params: [], as: Bool.self) }
     func resume() async { _ = try? await conn?.invoke("debug/resume", params: [], as: Bool.self) }
 
+    func step(threadId: Int, kind: String) async -> Bool {
+        (try? await conn?.invoke("debug/step", params: [threadId, kind], as: Bool.self)) ?? false
+    }
+
     func debugThreads() async -> [DebugThread] {
         guard let c = conn else { return [] }
         return (try? await c.invoke("debug/threads", params: [], as: ThreadsResult.self))?.threads ?? []

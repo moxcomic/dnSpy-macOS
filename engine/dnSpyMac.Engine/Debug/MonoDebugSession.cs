@@ -17,6 +17,9 @@ public sealed class MonoDebugSession : IDebugSession
     // Set when a breakpoint/step hit or a manual Suspend intentionally paused the target, so the event
     // pump's post-event auto-resume won't blanket-resume past that stop. Cleared by Resume().
     private volatile bool _intentionallySuspended;
+    // The in-flight one-shot step request (create+enable → Resume → StepEvent → disable). Held so the
+    // pump can disable it exactly once when it fires; else it would re-trigger on every subsequent line.
+    private StepEventRequest? _stepRequest;
     private readonly object _gate = new();
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
@@ -62,7 +65,7 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
-                        case StepEvent se: _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
+                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
                         case BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
                         case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
@@ -99,6 +102,44 @@ public sealed class MonoDebugSession : IDebugSession
         // the count is already 0, so the loop terminates; the cap guards against a never-throwing Resume.
         for (int k = 0; k < 64; k++) { try { vm.Resume(); } catch { break; } }
         SetState(DebugState.Running, null);
+    }
+
+    // Single-step `threadId`. Create+enable a one-shot StepEventRequest for the depth, then resume ONCE so
+    // the target runs to the next line; the pump disables the request on the resulting StepEvent and re-Pauses.
+    public void Step(long threadId, StepKind kind)
+    {
+        var vm = _vm;
+        if (vm is null) return;
+        ThreadMirror? thread = null;
+        try { foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; } } catch { }
+        if (thread is null) return;
+        try { _stepRequest?.Disable(); } catch { }
+        _stepRequest = null;
+        try
+        {
+            var req = vm.CreateStepRequest(thread);
+            req.Depth = kind switch { StepKind.Into => StepDepth.Into, StepKind.Out => StepDepth.Out, _ => StepDepth.Over };
+            req.Size = StepSize.Line;
+            req.Enable();
+            _stepRequest = req;
+        }
+        catch { _stepRequest = null; return; }   // couldn't arm the step → stay paused, no resume
+        // Resume EXACTLY ONCE — NOT via Resume()'s drain loop. From a breakpoint/suspend the SDB suspend
+        // count is 1; one vm.Resume() balances it and lets the thread run to the step target. The StepEvent
+        // re-suspends the VM the instant the step lands, and a drain would keep calling vm.Resume() right
+        // past that re-suspend (the pump's StepEvent handler runs concurrently and can't halt the caller's
+        // loop) — leaving the target running free, never paused on the new line. Publish Running before the
+        // resume so the pump's Paused (fired when the StepEvent lands) is the last word, not clobbered by a
+        // late Running here.
+        // CARRY-FORWARD (deferred — the spec's Non-goal "no suspend-count refactor"): this assumes the SDB
+        // suspend count is exactly 1 at the pause. If an incidental event (TypeLoad/ThreadStart) suspended
+        // into the paused window, the pump withholds its drain while _intentionallySuspended, so the count
+        // stays >1 and this single resume under-releases → the step wedges (recoverable via Continue). Not
+        // reachable when the target's types are all loaded before it pauses; the real fix is precise
+        // withheld-suspend tracking in the suspend-model refactor, out of scope for this slice.
+        _intentionallySuspended = false;
+        SetState(DebugState.Running, null);
+        try { vm.Resume(); } catch { }
     }
 
     public IReadOnlyList<ThreadInfo> Threads()
@@ -192,6 +233,7 @@ public sealed class MonoDebugSession : IDebugSession
     private void Cleanup()
     {
         try { _pump?.Interrupt(); } catch { }
+        _stepRequest = null;
         _vm = null;
         SetState(DebugState.Disconnected, null);
     }

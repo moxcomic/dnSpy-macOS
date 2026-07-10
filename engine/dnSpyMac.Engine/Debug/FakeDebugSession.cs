@@ -23,6 +23,16 @@ public sealed class FakeDebugSession : IDebugSession
     public void Detach() => Set(DebugState.Disconnected);
     public void Suspend() => Set(DebugState.Paused, 1);
     public void Resume() => Set(DebugState.Running);
+
+    // Model a completed step: the top frame advances one "line" (ILOffset+1) and we re-pause on the
+    // stepped thread — so DebugService.Enrich maps the new offset to a new line and the app re-highlights.
+    public void Step(long threadId, StepKind kind)
+    {
+        var top = Frames.Count > 0 ? Frames[0] : new RawFrame(0, "?", "", 0, 0);
+        Frames = new[] { new RawFrame(0, top.Method, top.Assembly, top.Token, top.ILOffset + 1) };
+        Set(DebugState.Paused, threadId);
+    }
+
     public IReadOnlyList<ThreadInfo> Threads() => new[] { new ThreadInfo(1, "main") };
     public IReadOnlyList<RawFrame> CallStack(long threadId) => Frames;
 
