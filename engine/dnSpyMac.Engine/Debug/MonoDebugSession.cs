@@ -17,6 +17,9 @@ public sealed class MonoDebugSession : IDebugSession
     // Set when a breakpoint/step hit or a manual Suspend intentionally paused the target, so the event
     // pump's post-event auto-resume won't blanket-resume past that stop. Cleared by Resume().
     private volatile bool _intentionallySuspended;
+    // The in-flight one-shot step request (create+enable → Resume → StepEvent → disable). Held so the
+    // pump can disable it exactly once when it fires; else it would re-trigger on every subsequent line.
+    private StepEventRequest? _stepRequest;
     private readonly object _gate = new();
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
@@ -62,7 +65,7 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
-                        case StepEvent se: _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
+                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
                         case BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
                         case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
@@ -101,10 +104,28 @@ public sealed class MonoDebugSession : IDebugSession
         SetState(DebugState.Running, null);
     }
 
-    // Real SDB stepping (CreateStepRequest -> Resume, with the StepEvent caught by the pump above) is a
-    // later task in this slice; this foundation task only defines the contract + the FakeDebugSession model.
-    // Fail loud rather than silently no-op if the real path is wired up before that lands.
-    public void Step(long threadId, StepKind kind) => throw new NotImplementedException("SDB stepping not implemented yet");
+    // Single-step `threadId`. Create+enable a one-shot StepEventRequest for the depth, then Resume so the
+    // target runs to the next line; the pump disables the request on the resulting StepEvent and re-Pauses.
+    public void Step(long threadId, StepKind kind)
+    {
+        var vm = _vm;
+        if (vm is null) return;
+        ThreadMirror? thread = null;
+        try { foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; } } catch { }
+        if (thread is null) return;
+        try { _stepRequest?.Disable(); } catch { }
+        _stepRequest = null;
+        try
+        {
+            var req = vm.CreateStepRequest(thread);
+            req.Depth = kind switch { StepKind.Into => StepDepth.Into, StepKind.Out => StepDepth.Out, _ => StepDepth.Over };
+            req.Size = StepSize.Line;
+            req.Enable();
+            _stepRequest = req;
+        }
+        catch { _stepRequest = null; return; }   // couldn't arm the step → stay paused, no resume
+        Resume();
+    }
 
     public IReadOnlyList<ThreadInfo> Threads()
     {
@@ -197,6 +218,7 @@ public sealed class MonoDebugSession : IDebugSession
     private void Cleanup()
     {
         try { _pump?.Interrupt(); } catch { }
+        _stepRequest = null;
         _vm = null;
         SetState(DebugState.Disconnected, null);
     }
