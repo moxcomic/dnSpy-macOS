@@ -23,4 +23,22 @@ public class LocalsTests
         Assert.Empty(fake.ExpandValue("nope"));
         Assert.Empty(fake.Locals(9, 9));
     }
+
+    [Fact]
+    public void DebugService_Locals_delegates_and_wraps()
+    {
+        var ws = new Workspace();
+        var fake = new FakeDebugSession();
+        var svc = new DebugService(ws, () => fake);
+        svc.Attach("dummy", 0);                                   // host != "fake" → factory → _session = fake
+
+        var result = svc.Locals(1, 0);
+        Assert.Equal(3, result.Locals.Length);
+        Assert.Equal("x", result.Locals[0].Name);
+        Assert.Equal("5", result.Locals[0].Value);
+
+        var kids = svc.ExpandValue("1/0/R2");
+        Assert.Single(kids.Locals);
+        Assert.Equal("bar", kids.Locals[0].Name);
+    }
 }
