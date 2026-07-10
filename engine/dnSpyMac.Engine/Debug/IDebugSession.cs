@@ -29,4 +29,8 @@ public interface IDebugSession : IDisposable
     void ClearBreakpoint(object handle);
     /// Raised when a type loads in the target, so pending breakpoints can try to bind.
     event Action? TypeLoaded;
+    /// The given frame's locals (+ `this`), formatted for display, with lazy-expand handles. Empty if not paused.
+    IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex);
+    /// Children (fields/elements) of the value the handle points at, re-resolved from the live suspension.
+    IReadOnlyList<LocalInfo> ExpandValue(string handle);
 }

@@ -48,4 +48,6 @@ public record FrameInfo(int Index, string Method, string Location, string? NodeI
 public record Breakpoint(int Id, int ResolvedLine, bool Bound);
 public record ThreadsResult(ThreadInfo[] Threads);
 public record CallStackResult(FrameInfo[] Frames);
+public record LocalInfo(string Name, string Value, string Type, bool HasChildren, string Handle);
+public record LocalsResult(LocalInfo[] Locals);
 public record DebugStateEvent(string State, long? ThreadId);   // the debug/state notification payload

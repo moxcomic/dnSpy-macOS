@@ -53,5 +53,20 @@ public sealed class FakeDebugSession : IDebugSession
     public void SimulateTypeLoad() { _typesLoaded = true; TypeLoaded?.Invoke(); }
     public void SimulateHit(RawFrame top) { Frames = new[] { top }; Set(DebugState.Paused, 1); }
 
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
+        => (threadId == 1 && frameIndex == 0)
+            ? new[]
+            {
+                new LocalInfo("x", "5", "int", false, "1/0/R0"),
+                new LocalInfo("s", "\"hi\"", "string", false, "1/0/R1"),
+                new LocalInfo("o", "{Sample.Thing}", "Sample.Thing", true, "1/0/R2"),
+            }
+            : Array.Empty<LocalInfo>();
+
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle)
+        => handle == "1/0/R2"
+            ? new[] { new LocalInfo("bar", "7", "int", false, "1/0/R2/F0") }
+            : Array.Empty<LocalInfo>();
+
     public void Dispose() { }
 }

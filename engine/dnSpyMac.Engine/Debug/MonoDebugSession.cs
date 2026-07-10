@@ -142,6 +142,10 @@ public sealed class MonoDebugSession : IDebugSession
         try { vm.Resume(); } catch { }
     }
 
+    // Replaced by the real reads in later tasks of this slice; fail loud if the real path is wired early.
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => throw new NotImplementedException("locals not implemented yet");
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle) => throw new NotImplementedException("expandValue not implemented yet");
+
     public IReadOnlyList<ThreadInfo> Threads()
     {
         var vm = _vm;
