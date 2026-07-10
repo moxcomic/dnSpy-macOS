@@ -8,7 +8,7 @@ final class BreakpointRuler: NSRulerView {
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
         guard let tv = clientView as? NSTextView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
-        NSColor.controlBackgroundColor.setFill(); bounds.fill()
+        NSColor.controlBackgroundColor.setFill(); rect.fill()
         let inset = tv.textContainerInset.height
         let scrollY = scrollView?.contentView.bounds.origin.y ?? 0
         for (line, bound) in breakpointLines {
@@ -27,9 +27,9 @@ final class BreakpointRuler: NSRulerView {
         guard let tv = clientView as? NSTextView else { return }
         let p = convert(event.locationInWindow, from: nil)
         let scrollY = scrollView?.contentView.bounds.origin.y ?? 0
-        // verify: RefClickTextView passes view coords (inset-inclusive) straight to characterIndexForInsertion(at:),
-        // so this "- inset" may be off by textContainerInset.height (~8pt). Confirm click↔line alignment after Task 4 installs the ruler.
-        let textY = p.y + scrollY - tv.textContainerInset.height
+        // characterIndexForInsertion(at:) takes TEXT-VIEW coords (like RefClickTextView.mouseDown), and the
+        // draw path's forward map is rulerY = viewY - scrollY, so the inverse is viewY = p.y + scrollY (no inset).
+        let textY = p.y + scrollY
         let idx = tv.characterIndexForInsertion(at: NSPoint(x: 4, y: textY))
         let line = lineNumber(forCharIndex: idx, in: tv)
         if line >= 1 { onToggle(line) }
