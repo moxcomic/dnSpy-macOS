@@ -69,4 +69,36 @@ public class ResourceTests
         Assert.Equal(14, b.TotalSize);
         Assert.Equal("hello", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b.Base64)));
     }
+
+    [Fact]
+    public async Task Bytes_asm_reads_pe_header()
+    {
+        var (c, asm) = await Loaded();
+        await using var _ = c;
+        var b = await c.Rpc.InvokeAsync<BytesResult>("bytes", new object[] { asm, 0L, 2 });
+        Assert.True(b.TotalSize > 0);
+        Assert.Equal(new byte[] { 0x4D, 0x5A }, Convert.FromBase64String(b.Base64));   // "MZ" PE header
+    }
+
+    [Fact]
+    public async Task Bytes_clamps_out_of_range()
+    {
+        var (c, asm) = await Loaded();
+        await using var _ = c;
+        var id = await ResNode(c, asm, "greeting.txt");
+        var past = await c.Rpc.InvokeAsync<BytesResult>("bytes", new object[] { id, 100L, 10 });
+        Assert.Equal(14, past.TotalSize);
+        Assert.Equal("", past.Base64);
+        var neg = await c.Rpc.InvokeAsync<BytesResult>("bytes", new object[] { id, -5L, 5 });
+        Assert.Equal("hello", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(neg.Base64)));
+    }
+
+    [Fact]
+    public async Task Resource_null_for_out_of_range_nodeId()
+    {
+        var (c, _asm) = await Loaded();
+        await using var _ = c;
+        var bad = await c.Rpc.InvokeAsync<ResourceResult?>("resource", new object[] { "res:0:9999" });
+        Assert.Null(bad);
+    }
 }
