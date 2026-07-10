@@ -36,6 +36,8 @@ final class DebugStore: ObservableObject {
                     threads = t; callStack = cs
                     if let top = cs.first, let nid = top.nodeId {
                         currentExecution = ExecutionLocation(nodeId: nid, line: top.line)
+                    } else {
+                        currentExecution = nil   // unmapped/empty top frame → no stale highlight (matters on paused→paused, e.g. Step)
                     }
                 }
             }
