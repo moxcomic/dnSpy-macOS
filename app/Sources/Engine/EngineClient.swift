@@ -97,4 +97,30 @@ final class EngineClient: ObservableObject {
               let d = Data(base64Encoded: r.base64) else { return nil }
         return (d, r.totalSize)
     }
+
+    func attach(host: String, port: Int) async -> AttachResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("debug/attach", params: [host, port], as: AttachResult.self)
+    }
+    func detach() async { _ = try? await conn?.invoke("debug/detach", params: [], as: Bool.self) }
+    func pause() async { _ = try? await conn?.invoke("debug/pause", params: [], as: Bool.self) }
+    func resume() async { _ = try? await conn?.invoke("debug/resume", params: [], as: Bool.self) }
+
+    func debugThreads() async -> [DebugThread] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("debug/threads", params: [], as: ThreadsResult.self))?.threads ?? []
+    }
+    func debugCallStack(threadId: Int) async -> [DebugFrame] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("debug/callStack", params: [threadId], as: CallStackResult.self))?.frames ?? []
+    }
+
+    /// Subscribe to engine→app debug/state notifications.
+    func onDebugState(_ handler: @escaping @Sendable (DebugStateEvent) -> Void) async {
+        await conn?.register("debug/state") { msg in
+            let raw: Any? = (msg["params"] as? [Any])?.first ?? msg["params"]
+            if let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
+               let ev = try? JSONDecoder().decode(DebugStateEvent.self, from: data) { handler(ev) }
+        }
+    }
 }

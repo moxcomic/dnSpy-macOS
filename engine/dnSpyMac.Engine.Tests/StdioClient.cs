@@ -35,6 +35,29 @@ public sealed class StdioClient : IAsyncDisposable
         return new StdioClient(proc, rpc);
     }
 
+    /// Launches the engine with DNSPY_FAKE_DEBUG=1 and collects debug/state notification values.
+    public static StdioClient LaunchFakeDebug(out System.Collections.Concurrent.ConcurrentBag<string> states)
+    {
+        var enginePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..",
+            "dnSpyMac.Engine", "bin", "Debug", "net10.0", "dnSpyMac.Engine.dll"));
+        var psi = new ProcessStartInfo("dotnet", $"\"{enginePath}\"")
+        {
+            RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false,
+        };
+        psi.Environment["DNSPY_FAKE_DEBUG"] = "1";
+        var proc = Process.Start(psi)!;
+        var formatter = new JsonMessageFormatter();
+        formatter.JsonSerializer.ContractResolver = new CamelCasePropertyNamesContractResolver();
+        var handler = new HeaderDelimitedMessageHandler(proc.StandardInput.BaseStream, proc.StandardOutput.BaseStream, formatter);
+        var rpc = new JsonRpc(handler);
+        var bag = new System.Collections.Concurrent.ConcurrentBag<string>();
+        states = bag;
+        rpc.AddLocalRpcMethod("debug/state", (DnSpyMac.Engine.Protocol.DebugStateEvent e) => bag.Add(e.State));
+        rpc.StartListening();
+        return new StdioClient(proc, rpc);
+    }
+
     public async ValueTask DisposeAsync()
     {
         Rpc.Dispose();

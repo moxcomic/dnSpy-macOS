@@ -1,0 +1,24 @@
+import XCTest
+@testable import dnSpy
+
+final class DebugStoreTests: XCTestCase {
+    // Through the live engine (fake session via the "fake" host): attach → running, pause → paused + stack.
+    @MainActor
+    func testAttachPauseThroughFakeEngine() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+
+        let store = DebugStore(engine: engine)
+        await store.subscribe()
+        store.host = "fake"; store.port = "0"   // "fake" host → deterministic FakeDebugSession in the engine
+        await store.attach()
+        for _ in 0..<100 where store.state != .running { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(store.state, .running)
+
+        await store.pause()
+        for _ in 0..<100 where store.callStack.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(store.state, .paused)
+        XCTAssertTrue(store.callStack.contains { $0.method == "Move" })
+    }
+}

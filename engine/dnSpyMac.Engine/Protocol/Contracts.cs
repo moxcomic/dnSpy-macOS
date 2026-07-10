@@ -40,3 +40,11 @@ public record InspectResult(string NodeId, string Title, string Subtitle, Inspec
 public record ResourceResult(string Name, string Kind, long Size, string ContentType, string? Text);
 // A base64 byte slice of a resource / an assembly's PE, plus the full size (for the hex viewer).
 public record BytesResult(string Base64, long TotalSize);
+
+// Debugging (M2a). NodeId on a frame is set when the frame's assembly is loaded, so it navigates.
+public record AttachResult(bool Ok, string? Error);
+public record ThreadInfo(long Id, string Name);
+public record FrameInfo(int Index, string Method, string Location, string? NodeId);
+public record ThreadsResult(ThreadInfo[] Threads);
+public record CallStackResult(FrameInfo[] Frames);
+public record DebugStateEvent(string State, long? ThreadId);   // the debug/state notification payload
