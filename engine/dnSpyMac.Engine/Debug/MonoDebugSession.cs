@@ -131,6 +131,12 @@ public sealed class MonoDebugSession : IDebugSession
         // loop) — leaving the target running free, never paused on the new line. Publish Running before the
         // resume so the pump's Paused (fired when the StepEvent lands) is the last word, not clobbered by a
         // late Running here.
+        // CARRY-FORWARD (deferred — the spec's Non-goal "no suspend-count refactor"): this assumes the SDB
+        // suspend count is exactly 1 at the pause. If an incidental event (TypeLoad/ThreadStart) suspended
+        // into the paused window, the pump withholds its drain while _intentionallySuspended, so the count
+        // stays >1 and this single resume under-releases → the step wedges (recoverable via Continue). Not
+        // reachable when the target's types are all loaded before it pauses; the real fix is precise
+        // withheld-suspend tracking in the suspend-model refactor, out of scope for this slice.
         _intentionallySuspended = false;
         SetState(DebugState.Running, null);
         try { vm.Resume(); } catch { }
