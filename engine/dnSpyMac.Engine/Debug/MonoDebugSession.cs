@@ -142,8 +142,41 @@ public sealed class MonoDebugSession : IDebugSession
         try { vm.Resume(); } catch { }
     }
 
+    // Ordered roots of a frame: `this` (instance methods, non-null) then the visible variables. Rebuilt
+    // deterministically so a handle's R<i> maps to the same root on re-resolution within a pause. Shared
+    // with ExpandValue.
+    private List<(string name, Value value)> BuildRoots(StackFrame frame)
+    {
+        var roots = new List<(string, Value)>();
+        try { if (!frame.Method.IsStatic) { var t = frame.GetThis(); if (t != null) roots.Add(("this", t)); } } catch { }
+        try { foreach (var v in frame.GetVisibleVariables()) roots.Add((v.Name, frame.GetValue(v))); } catch { }
+        return roots;
+    }
+
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
+    {
+        var vm = _vm;
+        if (vm is null) return Array.Empty<LocalInfo>();
+        try
+        {
+            ThreadMirror? thread = null;
+            foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
+            if (thread is null) return Array.Empty<LocalInfo>();
+            var frames = thread.GetFrames();
+            if (frameIndex < 0 || frameIndex >= frames.Length) return Array.Empty<LocalInfo>();
+            var roots = BuildRoots(frames[frameIndex]);
+            var list = new List<LocalInfo>();
+            for (int i = 0; i < roots.Count; i++)
+            {
+                var (disp, type, kids) = Format(roots[i].value);
+                list.Add(new LocalInfo(roots[i].name, disp, type, kids, $"{threadId}/{frameIndex}/R{i}"));
+            }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
     // Replaced by the real reads in later tasks of this slice; fail loud if the real path is wired early.
-    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => throw new NotImplementedException("locals not implemented yet");
     public IReadOnlyList<LocalInfo> ExpandValue(string handle) => throw new NotImplementedException("expandValue not implemented yet");
 
     // C#-style display name of a runtime type (falls back to full name / "?").
