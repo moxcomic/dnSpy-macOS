@@ -68,6 +68,13 @@ public sealed class RpcApi
     public Task<bool> DebugPause() => Guarded(() => { _debug.Pause(); return true; });
     [JsonRpcMethod("debug/resume")]
     public Task<bool> DebugResume() => Guarded(() => { _debug.Resume(); return true; });
+    [JsonRpcMethod("debug/step")]
+    public Task<bool> DebugStep(long threadId, string kind) => Guarded(() =>
+    {
+        var k = kind switch { "into" => StepKind.Into, "out" => StepKind.Out, _ => StepKind.Over };
+        _debug.Step(threadId, k);
+        return true;
+    });
     [JsonRpcMethod("debug/threads")]
     public Task<ThreadsResult> DebugThreads() => Guarded(() => _debug.Threads());
     [JsonRpcMethod("debug/callStack")]
