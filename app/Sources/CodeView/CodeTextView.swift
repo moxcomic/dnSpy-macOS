@@ -17,6 +17,7 @@ struct CodeTextView: NSViewRepresentable {
         var onNavigate: (String) -> Void
         var onToggleBreakpoint: (Int) -> Void = { _ in }
         var ruler: BreakpointRuler?
+        var scrollObserver: NSObjectProtocol?
         var lastText = "\u{1}"; var lastScroll: Int?
         init(onNavigate: @escaping (String) -> Void) { self.onNavigate = onNavigate }
     }
@@ -43,11 +44,15 @@ struct CodeTextView: NSViewRepresentable {
         context.coordinator.ruler = ruler
         // Redraw the ruler as the text scrolls.
         scroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
-                                               object: scroll.contentView, queue: .main) { [weak ruler] _ in
+        context.coordinator.scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak ruler] _ in
             MainActor.assumeIsolated { ruler?.needsDisplay = true }   // queue is .main, so this always runs on the main actor
         }
         return scroll
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        if let o = coordinator.scrollObserver { NotificationCenter.default.removeObserver(o); coordinator.scrollObserver = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -63,7 +68,9 @@ struct CodeTextView: NSViewRepresentable {
             DispatchQueue.main.async { jump(to: line, in: tv) }
         }
         context.coordinator.onToggleBreakpoint = onToggleBreakpoint
-        context.coordinator.ruler?.breakpointLines = breakpointLines
+        if context.coordinator.ruler?.breakpointLines != breakpointLines {
+            context.coordinator.ruler?.breakpointLines = breakpointLines
+        }
         if tv.highlightLine != highlightLine { tv.highlightLine = highlightLine }
     }
 
