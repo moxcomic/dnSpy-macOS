@@ -53,8 +53,47 @@ public sealed class InspectService
     }
 
     private static InspectRow[] CustomAttrs(CustomAttributeCollection cas)
-        => cas.Select(a => new InspectRow(a.TypeFullName,
-               "(" + string.Join(", ", a.ConstructorArguments.Select(x => x.Value?.ToString() ?? "null")) + ")")).ToArray();
+    {
+        try
+        {
+            return cas.Select(a => new InspectRow(a.TypeFullName,
+                "(" + string.Join(", ", a.ConstructorArguments.Select(x => x.Value?.ToString() ?? "null")) + ")")).ToArray();
+        }
+        catch { return Array.Empty<InspectRow>(); }   // a malformed attribute must not blank the whole inspector
+    }
+
+    // Full CLI visibility mapping — protected / protected internal / private protected are common
+    // and must not collapse to "internal".
+    private static string TypeVisibility(TypeDef t) => (t.Attributes & TypeAttributes.VisibilityMask) switch
+    {
+        TypeAttributes.Public or TypeAttributes.NestedPublic => "public",
+        TypeAttributes.NestedFamily => "protected",
+        TypeAttributes.NestedFamORAssem => "protected internal",
+        TypeAttributes.NestedFamANDAssem => "private protected",
+        TypeAttributes.NestedPrivate => "private",
+        TypeAttributes.NestedAssembly => "internal",
+        _ => "internal",
+    };
+    private static string MemberVisibility(MethodAttributes a) => (a & MethodAttributes.MemberAccessMask) switch
+    {
+        MethodAttributes.Public => "public",
+        MethodAttributes.Family => "protected",
+        MethodAttributes.FamORAssem => "protected internal",
+        MethodAttributes.FamANDAssem => "private protected",
+        MethodAttributes.Assembly => "internal",
+        MethodAttributes.Private => "private",
+        _ => "private",
+    };
+    private static string MemberVisibility(FieldAttributes a) => (a & FieldAttributes.FieldAccessMask) switch
+    {
+        FieldAttributes.Public => "public",
+        FieldAttributes.Family => "protected",
+        FieldAttributes.FamORAssem => "protected internal",
+        FieldAttributes.FamANDAssem => "private protected",
+        FieldAttributes.Assembly => "internal",
+        FieldAttributes.Private => "private",
+        _ => "private",
+    };
 
     private InspectResult InspectAssembly(int i, ModuleDefMD m)
     {
@@ -102,7 +141,7 @@ public sealed class InspectService
             new("Full Name", t.FullName),
             new("Token", Tok(t.MDToken)),
             new("Kind", typeKind),
-            new("Visibility", (t.IsPublic || t.IsNestedPublic) ? "public" : "internal"),
+            new("Visibility", TypeVisibility(t)),
         };
         if (mods.Count > 0) typeRows.Add(new("Modifiers", string.Join(" ", mods)));
         if (t.BaseType != null) typeRows.Add(new("Base Type", t.BaseType.FullName, TypeRef(t.BaseType)));
@@ -134,8 +173,7 @@ public sealed class InspectService
 
     private InspectResult InspectMethod(int i, MethodDef md)
     {
-        var mods = new List<string>();
-        if (md.IsPublic) mods.Add("public"); else if (md.IsPrivate) mods.Add("private"); else mods.Add("internal");
+        var mods = new List<string> { MemberVisibility(md.Attributes) };
         if (md.IsStatic) mods.Add("static");
         if (md.IsAbstract) mods.Add("abstract"); else if (md.IsVirtual) mods.Add("virtual");
         var rows = new List<InspectRow>
@@ -149,7 +187,7 @@ public sealed class InspectService
         };
         var sections = new List<InspectSection> { new("Method", rows.ToArray()) };
         var ps = md.Parameters.Where(p => p.IsNormalMethodParameter)
-            .Select(p => new InspectRow(p.Name.Length == 0 ? $"arg{p.Index}" : p.Name, p.Type?.FullName ?? "")).ToArray();
+            .Select(p => new InspectRow(p.Name.Length == 0 ? $"arg{p.MethodSigIndex}" : p.Name, p.Type?.FullName ?? "")).ToArray();
         if (ps.Length > 0) sections.Add(new("Parameters", ps));
         var ca = CustomAttrs(md.CustomAttributes);
         if (ca.Length > 0) sections.Add(new("Custom Attributes", ca));
@@ -158,8 +196,7 @@ public sealed class InspectService
 
     private InspectResult InspectField(int i, FieldDef fd)
     {
-        var mods = new List<string>();
-        if (fd.IsPublic) mods.Add("public"); else if (fd.IsPrivate) mods.Add("private"); else mods.Add("internal");
+        var mods = new List<string> { MemberVisibility(fd.Attributes) };
         if (fd.IsStatic) mods.Add("static");
         if (fd.IsLiteral) mods.Add("const"); else if (fd.IsInitOnly) mods.Add("readonly");
         var rows = new List<InspectRow>
