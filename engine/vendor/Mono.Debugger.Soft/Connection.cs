@@ -1754,7 +1754,13 @@ namespace Mono.Debugger.Soft
 							LogPacket (packet_id, encoded_packet, p, command_set, command, watch);
 						/* Run the callback on a tp thread to avoid blocking the receive thread */
 						PacketReader r = new PacketReader (this, p);
-						cb.BeginInvoke (r, null, null);
+						// dnSpy-macOS: Delegate.BeginInvoke (delegate-APM) is unsupported on .NET Core+ and throws
+						// PlatformNotSupportedException on the receiver thread — the same limitation the vendored
+						// Begin/EndConnect paths were already patched away from. Queue the reply callback on the
+						// thread pool instead: it preserves the original intent (run it off the receive thread) via
+						// a supported API. Swallow callback exceptions to match the old fire-and-forget BeginInvoke
+						// (no matching EndInvoke) semantics rather than crash the process on a threadpool thread.
+						ThreadPool.QueueUserWorkItem (_ => { try { cb (r); } catch { } });
 					};
 					reply_cb_counts [id] = count;
 				}
