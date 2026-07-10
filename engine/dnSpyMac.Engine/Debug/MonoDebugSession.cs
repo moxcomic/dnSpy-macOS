@@ -104,8 +104,8 @@ public sealed class MonoDebugSession : IDebugSession
         SetState(DebugState.Running, null);
     }
 
-    // Single-step `threadId`. Create+enable a one-shot StepEventRequest for the depth, then Resume so the
-    // target runs to the next line; the pump disables the request on the resulting StepEvent and re-Pauses.
+    // Single-step `threadId`. Create+enable a one-shot StepEventRequest for the depth, then resume ONCE so
+    // the target runs to the next line; the pump disables the request on the resulting StepEvent and re-Pauses.
     public void Step(long threadId, StepKind kind)
     {
         var vm = _vm;
@@ -124,7 +124,16 @@ public sealed class MonoDebugSession : IDebugSession
             _stepRequest = req;
         }
         catch { _stepRequest = null; return; }   // couldn't arm the step → stay paused, no resume
-        Resume();
+        // Resume EXACTLY ONCE — NOT via Resume()'s drain loop. From a breakpoint/suspend the SDB suspend
+        // count is 1; one vm.Resume() balances it and lets the thread run to the step target. The StepEvent
+        // re-suspends the VM the instant the step lands, and a drain would keep calling vm.Resume() right
+        // past that re-suspend (the pump's StepEvent handler runs concurrently and can't halt the caller's
+        // loop) — leaving the target running free, never paused on the new line. Publish Running before the
+        // resume so the pump's Paused (fired when the StepEvent lands) is the last word, not clobbered by a
+        // late Running here.
+        _intentionallySuspended = false;
+        SetState(DebugState.Running, null);
+        try { vm.Resume(); } catch { }
     }
 
     public IReadOnlyList<ThreadInfo> Threads()
