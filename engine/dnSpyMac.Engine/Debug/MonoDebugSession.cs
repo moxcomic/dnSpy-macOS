@@ -176,8 +176,85 @@ public sealed class MonoDebugSession : IDebugSession
         catch { return Array.Empty<LocalInfo>(); }
     }
 
-    // Replaced by the real reads in later tasks of this slice; fail loud if the real path is wired early.
-    public IReadOnlyList<LocalInfo> ExpandValue(string handle) => throw new NotImplementedException("expandValue not implemented yet");
+    // TypeMirror of an object/struct value (null for anything else).
+    private static TypeMirror? TypeOf(Value v) => v switch { ObjectMirror o => o.Type, StructMirror s => s.Type, _ => null };
+
+    // Read instance field `f` from an object (GetValue) or struct (by-name indexer). INVOKE-FREE.
+    private static Value? ReadField(Value v, FieldInfoMirror f)
+        => v switch { ObjectMirror o => o.GetValue(f), StructMirror s => s[f.Name], _ => null };
+
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle)
+    {
+        var vm = _vm;
+        if (vm is null || string.IsNullOrEmpty(handle)) return Array.Empty<LocalInfo>();
+        try
+        {
+            var parts = handle.Split('/');
+            if (parts.Length < 3) return Array.Empty<LocalInfo>();
+            long threadId = long.Parse(parts[0]);
+            int frameIndex = int.Parse(parts[1]);
+
+            ThreadMirror? thread = null;
+            foreach (var t in vm.GetThreads()) if (t.ThreadId == threadId) { thread = t; break; }
+            if (thread is null) return Array.Empty<LocalInfo>();
+            var frames = thread.GetFrames();
+            if (frameIndex < 0 || frameIndex >= frames.Length) return Array.Empty<LocalInfo>();
+            var roots = BuildRoots(frames[frameIndex]);
+
+            // Walk the steps to the target value.
+            Value? cur = null;
+            for (int p = 2; p < parts.Length; p++)
+            {
+                var step = parts[p];
+                if (step.Length < 2) return Array.Empty<LocalInfo>();
+                if (!int.TryParse(step.Substring(1), out int idx)) return Array.Empty<LocalInfo>();
+                switch (step[0])
+                {
+                    case 'R':
+                        if (idx < 0 || idx >= roots.Count) return Array.Empty<LocalInfo>();
+                        cur = roots[idx].value; break;
+                    case 'F':
+                        var ft = TypeOf(cur!); if (ft is null) return Array.Empty<LocalInfo>();
+                        var fields = InstanceFields(ft); if (idx < 0 || idx >= fields.Length) return Array.Empty<LocalInfo>();
+                        cur = ReadField(cur!, fields[idx]); break;
+                    case 'I':
+                        if (cur is not ArrayMirror wa || idx < 0 || idx >= wa.Length) return Array.Empty<LocalInfo>();
+                        cur = wa.GetValues(idx, 1)[0]; break;
+                    default: return Array.Empty<LocalInfo>();
+                }
+            }
+
+            // Enumerate one level of children of `cur`.
+            var list = new List<LocalInfo>();
+            if (cur is ArrayMirror a)
+            {
+                int n = Math.Min(a.Length, 100);
+                var vals = a.GetValues(0, n);
+                for (int i = 0; i < n; i++)
+                {
+                    var (disp, type, kids) = Format(vals[i]);
+                    list.Add(new LocalInfo($"[{i}]", disp, type, kids, $"{handle}/I{i}"));
+                }
+                if (a.Length > 100) list.Add(new LocalInfo("…", $"({a.Length - 100} more)", "", false, ""));
+            }
+            else if (cur is StringMirror || cur is EnumMirror || cur is PrimitiveValue)
+            {
+                // leaves — no children
+            }
+            else if (TypeOf(cur!) is TypeMirror t2)
+            {
+                var fields = InstanceFields(t2);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    (string disp, string type, bool kids) c;
+                    try { c = Format(ReadField(cur!, fields[i])); } catch { c = ("<unavailable>", "", false); }
+                    list.Add(new LocalInfo(fields[i].Name, c.disp, c.type, c.kids, $"{handle}/F{i}"));
+                }
+            }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
 
     // C#-style display name of a runtime type (falls back to full name / "?").
     private static string TypeName(TypeMirror t)
