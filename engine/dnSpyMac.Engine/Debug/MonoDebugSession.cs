@@ -14,6 +14,9 @@ public sealed class MonoDebugSession : IDebugSession
     private VirtualMachine? _vm;
     private Thread? _pump;
     private volatile bool _stop;
+    // Set when a breakpoint/step hit or a manual Suspend intentionally paused the target, so the event
+    // pump's post-event auto-resume won't blanket-resume past that stop. Cleared by Resume().
+    private volatile bool _intentionallySuspended;
     private readonly object _gate = new();
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
@@ -31,6 +34,9 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var ep = new IPEndPoint(IPAddress.Parse(host), port);
         _vm = VirtualMachineManager.Connect(ep);   // throws (SocketException) fast if nothing listens
+        // Enable TypeLoad events so the pump can fire TypeLoaded and let pending breakpoints bind as their
+        // declaring types load. Best-effort: a runtime that rejects the request must not fail the attach.
+        try { _vm.CreateTypeLoadRequest().Enable(); } catch { }
         _stop = false;
         _pump = new Thread(Pump) { IsBackground = true, Name = "sdb-event-pump" };
         _pump.Start();
@@ -55,13 +61,16 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
-                        case StepEvent se: SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
-                        case BreakpointEvent be: SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
+                        case StepEvent se: _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
+                        case BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
+                        case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
                     }
                 }
                 if (_stop) break;
-                if (!pause) { SetState(DebugState.Running, null); try { vm.Resume(); } catch { } }
+                // Auto-resume only when nothing in this set paused us AND no intentional stop is in effect
+                // (a breakpoint/step above, or a manual Suspend) — otherwise leave the target suspended.
+                if (!pause && !_intentionallySuspended) { SetState(DebugState.Running, null); try { vm.Resume(); } catch { } }
             }
         }
         catch (VMDisconnectedException) { SetState(DebugState.Disconnected, null); }
@@ -72,6 +81,7 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var vm = _vm;
         if (vm is null) return;
+        _intentionallySuspended = true;   // set before vm.Suspend() so a racing pump event can't auto-resume
         vm.Suspend();
         long tid = 0;   // a manual suspend has no "causing" thread — surface a REAL thread id (the first),
         try { var ts = vm.GetThreads(); if (ts.Count > 0) tid = ts[0].ThreadId; } catch { }
@@ -82,6 +92,7 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var vm = _vm;
         if (vm is null) return;
+        _intentionallySuspended = false;
         try { vm.Resume(); } catch { }
         SetState(DebugState.Running, null);
     }
@@ -126,11 +137,40 @@ public sealed class MonoDebugSession : IDebugSession
         catch { return Array.Empty<RawFrame>(); }
     }
 
-#pragma warning disable CS0067   // TypeLoaded is raised for real in Task 3
+    // Raised (on the pump thread) when a TypeLoadEvent arrives, so a subscriber can (re)bind pending
+    // breakpoints while the target is still suspended, before the pump's post-loop resume.
     public event Action? TypeLoaded;
-#pragma warning restore CS0067
-    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset) => null;
-    public void ClearBreakpoint(object handle) { }
+
+    // Bind a breakpoint at (declaring-type full name, method metadata token, IL offset) over SDB. Returns
+    // the BreakpointEventRequest as an opaque handle, or null if the type isn't loaded yet (or the
+    // method/offset can't be bound) — the caller keeps it pending and retries on the next TypeLoaded.
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset)
+    {
+        var vm = _vm;
+        if (vm is null) return null;
+        // typeFullName is dnlib's ReflectionFullName (nested types use '+'); vm.GetTypes wants the SDB
+        // type-name form (nested types use '/'), so convert defensively. Flat/namespaced names are
+        // unchanged (a no-op for M2b-1's Debuggee); generic types (backtick arity) are a known limitation.
+        var sdbName = typeFullName.Replace('+', '/');
+        try
+        {
+            foreach (var type in vm.GetTypes(sdbName, false))   // empty when the type isn't loaded yet
+                foreach (var m in type.GetMethods())
+                    if ((uint)m.MetadataToken == methodToken)   // token disambiguates overloads
+                    {
+                        var req = vm.CreateBreakpointRequest(m, ilOffset);
+                        req.Enable();
+                        return req;
+                    }
+        }
+        catch { /* not loaded / bad offset → treat as pending, binds on a later TypeLoad */ }
+        return null;
+    }
+
+    public void ClearBreakpoint(object handle)
+    {
+        try { (handle as EventRequest)?.Disable(); } catch { }
+    }
 
     public void Detach()
     {
