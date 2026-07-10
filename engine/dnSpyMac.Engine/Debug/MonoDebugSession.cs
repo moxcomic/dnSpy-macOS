@@ -149,7 +149,14 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var roots = new List<(string, Value)>();
         try { if (!frame.Method.IsStatic) { var t = frame.GetThis(); if (t != null) roots.Add(("this", t)); } } catch { }
-        try { foreach (var v in frame.GetVisibleVariables()) roots.Add((v.Name, frame.GetValue(v))); } catch { }
+        try
+        {
+            foreach (var v in frame.GetVisibleVariables())
+            {
+                try { roots.Add((v.Name, frame.GetValue(v))); } catch { /* skip this local; keep the rest */ }
+            }
+        }
+        catch { }
         return roots;
     }
 
@@ -247,7 +254,7 @@ public sealed class MonoDebugSession : IDebugSession
                 for (int i = 0; i < fields.Length; i++)
                 {
                     (string disp, string type, bool kids) c;
-                    try { c = Format(ReadField(cur!, fields[i])); } catch { c = ("<unavailable>", "", false); }
+                    try { c = Format(ReadField(cur!, fields[i])!); } catch { c = ("<unavailable>", "", false); }
                     list.Add(new LocalInfo(fields[i].Name, c.disp, c.type, c.kids, $"{handle}/F{i}"));
                 }
             }
@@ -294,7 +301,7 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         bool b => b ? "true" : "false",
                         char c => "'" + c + "'",
-                        _ => pv.Value.ToString() ?? "null",
+                        _ => (pv.Value is IFormattable __f ? __f.ToString(null, System.Globalization.CultureInfo.InvariantCulture) : pv.Value.ToString()) ?? "null",
                     };
                     return (lit, pv.Value.GetType().Name, false);
                 case StringMirror sm:
