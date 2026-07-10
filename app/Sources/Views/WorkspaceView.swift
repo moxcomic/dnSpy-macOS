@@ -92,7 +92,7 @@ struct WorkspaceView: View {
                                onSelectFrame: { frame in if let id = frame.nodeId { debug.currentExecution = ExecutionLocation(nodeId: id, line: frame.line) } })
                 } else if drawerMode == "breakpoints" {
                     BreakpointsPanel(store: breakpoints,
-                                     onNavigate: { id, line in selection = id; debug.currentExecution = ExecutionLocation(nodeId: id, line: line) },
+                                     onNavigate: { id, _ in selection = id },   // navigate only — no exec highlight for a breakpoint jump
                                      onClose: { breakpointsPresented = false })
                 } else {
                     AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
@@ -160,7 +160,8 @@ struct WorkspaceView: View {
                              typeNodeId: isCSharp ? currentTypeNodeId : nil,
                              breakpointLines: isCSharp ? gutterLines : [:],
                              onToggleBreakpoint: { line in
-                                 if let t = currentTypeNodeId { Task { await breakpoints.toggle(typeNodeId: t, line: line) } }
+                                 guard isCSharp, let t = currentTypeNodeId else { return }   // gutter is C#-only
+                                 Task { await breakpoints.toggle(typeNodeId: t, line: line) }
                              },
                              highlightLine: isCSharp ? highlightLine : nil)
             }
