@@ -9,6 +9,8 @@ public sealed class RpcApi
     private readonly DecompileService _decompile;
     private readonly SearchService _search;
     private readonly AnalyzeService _analyze;
+    private readonly InspectService _inspect;
+    private readonly ResourceService _resources;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public RpcApi(Workspace ws)
@@ -17,6 +19,8 @@ public sealed class RpcApi
         _decompile = new DecompileService(ws);
         _search = new SearchService(ws);
         _analyze = new AnalyzeService(ws);
+        _inspect = new InspectService(ws);
+        _resources = new ResourceService(ws);
     }
 
     private async Task<T> Guarded<T>(Func<T> op)
@@ -42,4 +46,13 @@ public sealed class RpcApi
 
     [JsonRpcMethod("analyze")]
     public Task<AnalyzeResponse> Analyze(string nodeId, string relation) => Guarded(() => _analyze.Analyze(nodeId, relation));
+
+    [JsonRpcMethod("inspect")]
+    public Task<InspectResult> Inspect(string nodeId) => Guarded(() => _inspect.Inspect(nodeId));
+
+    [JsonRpcMethod("resource")]
+    public Task<ResourceResult?> Resource(string nodeId) => Guarded(() => _resources.Resource(nodeId));
+
+    [JsonRpcMethod("bytes")]
+    public Task<BytesResult> Bytes(string nodeId, long offset, int length) => Guarded(() => _resources.Bytes(nodeId, offset, length));
 }

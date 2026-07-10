@@ -61,6 +61,8 @@ private struct TreeRow: View {
         case "field": return "f.square.fill"
         case "property": return "p.square.fill"
         case "event": return "e.square.fill"
+        case "resfolder": return "folder.fill"
+        case "resource": return "doc.fill"
         default: return "questionmark.square"
         }
     }
@@ -71,6 +73,7 @@ private struct TreeRow: View {
         case "field": return .cyan
         case "property": return .green
         case "assembly": return .yellow
+        case "resfolder", "resource": return .gray
         default: return .secondary
         }
     }

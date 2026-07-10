@@ -29,3 +29,14 @@ public record SearchResponse(SearchResult[] Results);
 // "type","method","field".
 public record AnalyzeResult(string NodeId, string Kind, string Label, string Context);
 public record AnalyzeResponse(AnalyzeResult[] Results);
+
+// The metadata inspector's kind-agnostic property bag. RefTarget = a tree nodeId when a value
+// (base/declaring type, accessor) points at a loaded entity, so the row navigates.
+public record InspectRow(string Label, string Value, string? RefTarget = null);
+public record InspectSection(string Heading, InspectRow[] Rows);
+public record InspectResult(string NodeId, string Title, string Subtitle, InspectSection[] Sections);
+
+// A resource's metadata + decoded text (text resources only). ContentType ∈ text|image|binary.
+public record ResourceResult(string Name, string Kind, long Size, string ContentType, string? Text);
+// A base64 byte slice of a resource / an assembly's PE, plus the full size (for the hex viewer).
+public record BytesResult(string Base64, long TotalSize);

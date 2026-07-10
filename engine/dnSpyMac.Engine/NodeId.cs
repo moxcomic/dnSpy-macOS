@@ -11,6 +11,8 @@ public static class NodeId
     public static string Ns(int i, string ns) => $"ns:{i}:{(ns.Length == 0 ? "-" : ns)}";
     public static string Type(int i, uint tok) => $"type:{i}:{tok}";
     public static string Member(int i, uint tok) => $"member:{i}:{tok}";
+    public static string ResFolder(int i) => $"resfolder:{i}";
+    public static string Res(int i, int index) => $"res:{i}:{index}";
 
     public static (string kind, int index, string rest) Parse(string id)
     {

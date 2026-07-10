@@ -79,4 +79,22 @@ final class EngineClient: ObservableObject {
         guard let c = conn else { return nil }
         return (try? await c.invoke("analyze", params: [nodeId, relation], as: AnalyzeResponse.self))?.results
     }
+
+    func inspect(nodeId: String) async -> InspectResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("inspect", params: [nodeId], as: InspectResult.self)
+    }
+
+    func resource(nodeId: String) async -> ResourceResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("resource", params: [nodeId], as: ResourceResult.self)
+    }
+
+    /// Returns a byte slice + the total size, or nil on RPC/decoding failure.
+    func bytes(nodeId: String, offset: Int, length: Int) async -> (data: Data, total: Int)? {
+        guard let c = conn else { return nil }
+        guard let r = try? await c.invoke("bytes", params: [nodeId, offset, length], as: BytesResult.self),
+              let d = Data(base64Encoded: r.base64) else { return nil }
+        return (d, r.totalSize)
+    }
 }

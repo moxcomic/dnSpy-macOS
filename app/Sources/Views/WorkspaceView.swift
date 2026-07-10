@@ -9,6 +9,7 @@ struct WorkspaceView: View {
     @StateObject private var history = NavigationHistory()
     @StateObject private var search = SearchStore(engine: EngineClient.shared)
     @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
+    @StateObject private var inspector = InspectorStore(engine: EngineClient.shared)
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
     @State private var resizeStartHeight: CGFloat?
@@ -26,7 +27,8 @@ struct WorkspaceView: View {
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }
-            Task { await code.show(nodeId: id) }
+            inspector.load(id)
+            Task { await code.show(nodeId: isDecompilable(id) ? id : nil) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
@@ -39,7 +41,7 @@ struct WorkspaceView: View {
         } content: {
             codePane
         } detail: {
-            InspectorPlaceholder()
+            InspectorView(store: inspector, onNavigate: { id in selection = id })
         }
     }
 
@@ -87,7 +89,9 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var codePane: some View {
         Group {
-            if code.text.isEmpty {
+            if let sel = selection, sel.hasPrefix("res:") {
+                ResourceView(nodeId: sel)
+            } else if code.text.isEmpty {
                 ContentUnavailableView("Select a type", systemImage: "curlybraces")
             } else {
                 CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
@@ -95,8 +99,8 @@ struct WorkspaceView: View {
             }
         }
         .navigationSplitViewColumnWidth(min: 400, ideal: 640)
-        .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
-        .overlay(alignment: .topTrailing) { languagePicker }
+        .overlay(alignment: .top) { if code.loading && !(selection?.hasPrefix("res:") ?? false) { ProgressView().controlSize(.small).padding(6) } }
+        .overlay(alignment: .topTrailing) { if !(selection?.hasPrefix("res:") ?? false) { languagePicker } }
     }
 
     private var languagePicker: some View {
@@ -130,6 +134,12 @@ struct WorkspaceView: View {
         analyzer.analyze(nodeId: item.node.id, label: item.node.label, kind: item.node.kind)
     }
 
+    // Only type/member nodes decompile; asm/ns/res/resfolder show the inspector or a resource view.
+    private func isDecompilable(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return id.hasPrefix("type:") || id.hasPrefix("member:")
+    }
+
     private func loadDropped(_ providers: [NSItemProvider]) {
         for p in providers {
             _ = p.loadObject(ofClass: URL.self) { url, _ in
@@ -137,12 +147,5 @@ struct WorkspaceView: View {
                 Task { await engine.load(paths: [url.path]) }
             }
         }
-    }
-}
-
-struct InspectorPlaceholder: View {
-    var body: some View {
-        VStack(alignment: .leading) { Text("Inspector").font(.headline) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).padding()
     }
 }

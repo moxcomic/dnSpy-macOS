@@ -32,6 +32,7 @@ public sealed class TreeService
             "asm" => Namespaces(i, module),
             "ns" => TypesInNamespace(i, module, rest == "-" ? "" : rest),
             "type" => TypeMembers(i, module, uint.Parse(rest)),
+            "resfolder" => Resources(i, module),
             _ => new ChildrenResult(Array.Empty<TreeNode>()),
         };
     }
@@ -45,6 +46,16 @@ public sealed class TreeService
             .OrderBy(n => n, StringComparer.Ordinal);
         var nodes = namespaces
             .Select(ns => new TreeNode(NodeId.Ns(i, ns), "namespace", ns.Length == 0 ? "-" : ns, true))
+            .ToList();
+        if (m.Resources.Count > 0)
+            nodes.Add(new TreeNode(NodeId.ResFolder(i), "resfolder", "Resources", true));
+        return new ChildrenResult(nodes.ToArray());
+    }
+
+    private static ChildrenResult Resources(int i, ModuleDefMD m)
+    {
+        var nodes = m.Resources
+            .Select((r, idx) => new TreeNode(NodeId.Res(i, idx), "resource", r.Name, false))
             .ToArray();
         return new ChildrenResult(nodes);
     }
