@@ -29,3 +29,9 @@ public record SearchResponse(SearchResult[] Results);
 // "type","method","field".
 public record AnalyzeResult(string NodeId, string Kind, string Label, string Context);
 public record AnalyzeResponse(AnalyzeResult[] Results);
+
+// The metadata inspector's kind-agnostic property bag. RefTarget = a tree nodeId when a value
+// (base/declaring type, accessor) points at a loaded entity, so the row navigates.
+public record InspectRow(string Label, string Value, string? RefTarget = null);
+public record InspectSection(string Heading, InspectRow[] Rows);
+public record InspectResult(string NodeId, string Title, string Subtitle, InspectSection[] Sections);
