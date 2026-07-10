@@ -101,6 +101,11 @@ public sealed class MonoDebugSession : IDebugSession
         SetState(DebugState.Running, null);
     }
 
+    // Real SDB stepping (CreateStepRequest -> Resume, with the StepEvent caught by the pump above) is a
+    // later task in this slice; this foundation task only defines the contract + the FakeDebugSession model.
+    // Fail loud rather than silently no-op if the real path is wired up before that lands.
+    public void Step(long threadId, StepKind kind) => throw new NotImplementedException("SDB stepping not implemented yet");
+
     public IReadOnlyList<ThreadInfo> Threads()
     {
         var vm = _vm;
