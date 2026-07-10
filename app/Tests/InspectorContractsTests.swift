@@ -64,4 +64,27 @@ final class InspectorContractsTests: XCTestCase {
         XCTAssertEqual(HexStore.asciiGutter(Array("hello".utf8)), "hello")
         XCTAssertEqual(HexStore.hexColumns([0x68, 0x69]).hasPrefix("68 69"), true)
     }
+
+    // ResourceStore classifies a text vs binary resource through the live engine.
+    @MainActor
+    func testResourceStoreClassifies() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        await engine.load(paths: [TreeStoreTests.fixturePath()])
+        let asm = engine.assemblies.first!.id
+        let folder = await engine.children(of: asm).first { $0.kind == "resfolder" }!
+        let kids = await engine.children(of: folder.id)
+
+        let textStore = ResourceStore(engine: engine)
+        textStore.load(kids.first { $0.label == "greeting.txt" }!.id)
+        for _ in 0..<100 where textStore.result == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(textStore.result?.contentType, "text")
+        XCTAssertEqual(textStore.result?.text, "hello-resource")
+
+        let binStore = ResourceStore(engine: engine)
+        binStore.load(kids.first { $0.label == "blob.bin" }!.id)
+        for _ in 0..<100 where binStore.result == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(binStore.result?.contentType, "binary")
+    }
 }

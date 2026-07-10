@@ -28,7 +28,7 @@ struct WorkspaceView: View {
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }
             inspector.load(id)
-            Task { await code.show(nodeId: id) }
+            Task { await code.show(nodeId: (id?.hasPrefix("res:") ?? false) ? nil : id) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
@@ -89,7 +89,9 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var codePane: some View {
         Group {
-            if code.text.isEmpty {
+            if let sel = selection, sel.hasPrefix("res:") {
+                ResourceView(nodeId: sel)
+            } else if code.text.isEmpty {
                 ContentUnavailableView("Select a type", systemImage: "curlybraces")
             } else {
                 CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
@@ -98,7 +100,7 @@ struct WorkspaceView: View {
         }
         .navigationSplitViewColumnWidth(min: 400, ideal: 640)
         .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
-        .overlay(alignment: .topTrailing) { languagePicker }
+        .overlay(alignment: .topTrailing) { if !(selection?.hasPrefix("res:") ?? false) { languagePicker } }
     }
 
     private var languagePicker: some View {
