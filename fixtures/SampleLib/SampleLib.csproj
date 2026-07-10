@@ -5,4 +5,8 @@
     <Deterministic>true</Deterministic>
     <AssemblyName>SampleLib</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="greeting.txt"><LogicalName>greeting.txt</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="blob.bin"><LogicalName>blob.bin</LogicalName></EmbeddedResource>
+  </ItemGroup>
 </Project>
