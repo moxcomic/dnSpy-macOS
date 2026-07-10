@@ -68,6 +68,18 @@ public class EmbeddedEngineTests
             Assert.Contains(usedBy.Results, r => r.Kind == "method" && r.Label == "Tick()");
             var uses = await rpc.InvokeAsync<AnalyzeResponse>("analyze", new object[] { moveNode, "uses" });
             Assert.Contains(uses.Results, r => r.Kind == "field" && r.Label == "_moveSpeed");
+
+            // Inspector: the packaged engine reports type metadata and a decoded text resource.
+            var pcInspect = await rpc.InvokeAsync<InspectResult>("inspect", new object[] { type.Id });
+            Assert.Contains(pcInspect.Sections.SelectMany(s => s.Rows),
+                r => r.Label == "Full Name" && r.Value == "Sample.Game.PlayerController");
+
+            var resFolder = (await rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { asmId }))
+                .Nodes.Single(n => n.Kind == "resfolder");
+            var greeting = (await rpc.InvokeAsync<ChildrenResult>("tree/children", new object[] { resFolder.Id }))
+                .Nodes.Single(n => n.Label == "greeting.txt");
+            var res = await rpc.InvokeAsync<ResourceResult>("resource", new object[] { greeting.Id });
+            Assert.Equal("hello-resource", res.Text);
         }
         finally
         {
