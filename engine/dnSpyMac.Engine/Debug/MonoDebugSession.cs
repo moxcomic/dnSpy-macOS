@@ -8,7 +8,9 @@ namespace DnSpyMac.Engine;
 public sealed class MonoDebugSession : IDebugSession
 {
     public DebugState State { get; private set; } = DebugState.Disconnected;
+#pragma warning disable CS0067   // raised by the real impl (pending Mono.Debugger.Soft — see docs/debug-mono-debugger-soft.md)
     public event Action<DebugState, long?>? StateChanged;
+#pragma warning restore CS0067
 
     public void Attach(string host, int port)
         => throw new NotSupportedException("Mono SDB attach not yet implemented (pending Mono.Debugger.Soft wrapper)");

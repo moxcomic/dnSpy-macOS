@@ -43,4 +43,16 @@ public class DebugTests
         Assert.Contains(cs.Frames, f => f.Method == "Move");
         Assert.Contains(cs.Frames, f => f.Method == "Tick");
     }
+
+    // A frame whose token doesn't resolve in the matched module gets no nodeId (not navigable).
+    [Fact]
+    public void CallStack_no_nodeId_when_token_does_not_resolve()
+    {
+        var ws = new Workspace();
+        ws.Add(ModuleDefMD.Load(Fixture));
+        var fake = new FakeDebugSession { Frames = new[] { new RawFrame(0, "Ghost", "SampleLib", 0xFFFFFF, 0) } };
+        var svc = new DebugService(ws, () => fake);
+        svc.Attach("x", 0);
+        Assert.Null(svc.CallStack(1).Frames.Single().NodeId);
+    }
 }
