@@ -44,4 +44,24 @@ final class InspectorContractsTests: XCTestCase {
         let rows = store.result?.sections.flatMap(\.rows) ?? []
         XCTAssertTrue(rows.contains { $0.label == "Full Name" && $0.value == "Sample.Game.PlayerController" })
     }
+
+    // HexStore fetches resource bytes through the live engine and formats rows.
+    @MainActor
+    func testHexStoreLoadsResourceBytes() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        await engine.load(paths: [TreeStoreTests.fixturePath()])
+        let asm = engine.assemblies.first!.id
+
+        let folder = await engine.children(of: asm).first { $0.kind == "resfolder" }!
+        let res = await engine.children(of: folder.id).first { $0.label == "greeting.txt" }!
+
+        let store = HexStore(engine: engine)
+        store.load(res.id)
+        for _ in 0..<100 where store.total == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(store.total, 14)
+        XCTAssertEqual(HexStore.asciiGutter(Array("hello".utf8)), "hello")
+        XCTAssertEqual(HexStore.hexColumns([0x68, 0x69]).hasPrefix("68 69"), true)
+    }
 }
