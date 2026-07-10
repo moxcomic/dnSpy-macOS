@@ -11,8 +11,10 @@ struct WorkspaceView: View {
     @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
     @StateObject private var inspector = InspectorStore(engine: EngineClient.shared)
     @StateObject private var debug = DebugStore(engine: EngineClient.shared)
+    @StateObject private var breakpoints = BreakpointStore(engine: EngineClient.shared)
     @State private var drawerMode = "analyzer"
     @State private var debugPresented = false
+    @State private var breakpointsPresented = false
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
     @State private var resizeStartHeight: CGFloat?
@@ -33,8 +35,26 @@ struct WorkspaceView: View {
             inspector.load(id)
             Task { await code.show(nodeId: isDecompilable(id) ? id : nil) }
         }
-        .onChange(of: analyzer.isPresented) { _, on in if !on && debugPresented { drawerMode = "debug" } }
-        .onChange(of: debugPresented) { _, on in if !on && analyzer.isPresented { drawerMode = "analyzer" } }
+        // Drawer-dismissal glue: closing the segment you're viewing falls back to another still-open one.
+        // Guarded by `drawerMode ==` so closing a background segment never yanks the visible one away.
+        .onChange(of: analyzer.isPresented) { _, on in
+            if !on && drawerMode == "analyzer" {
+                if debugPresented { drawerMode = "debug" } else if breakpointsPresented { drawerMode = "breakpoints" }
+            }
+        }
+        .onChange(of: debugPresented) { _, on in
+            if !on && drawerMode == "debug" {
+                if analyzer.isPresented { drawerMode = "analyzer" } else if breakpointsPresented { drawerMode = "breakpoints" }
+            }
+        }
+        .onChange(of: breakpointsPresented) { _, on in
+            if !on && drawerMode == "breakpoints" {
+                if analyzer.isPresented { drawerMode = "analyzer" } else if debugPresented { drawerMode = "debug" }
+            }
+        }
+        .onChange(of: debug.currentExecution) { _, exec in
+            if let exec { selection = exec.nodeId }   // jump to the stopped method; highlight follows via highlightLine
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
         }
@@ -51,7 +71,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var bottomDrawer: some View {
-        if analyzer.isPresented || debugPresented {
+        if analyzer.isPresented || debugPresented || breakpointsPresented {
             Divider()
                 .frame(height: 3).contentShape(Rectangle())
                 .gesture(
@@ -64,10 +84,16 @@ struct WorkspaceView: View {
                         .onEnded { _ in resizeStartHeight = nil }
                 )
             VStack(spacing: 0) {
-                Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug") }
-                    .pickerStyle(.segmented).frame(width: 200).padding(.vertical, 4)
+                Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug"); Text("Breakpoints").tag("breakpoints") }
+                    .pickerStyle(.segmented).frame(width: 300).padding(.vertical, 4)
                 if drawerMode == "debug" {
-                    DebugPanel(store: debug, onNavigate: { id in selection = id }, onClose: { debugPresented = false })
+                    DebugPanel(store: debug, onNavigate: { id in selection = id },
+                               onClose: { debugPresented = false },
+                               onSelectFrame: { frame in if let id = frame.nodeId { debug.currentExecution = ExecutionLocation(nodeId: id, line: frame.line) } })
+                } else if drawerMode == "breakpoints" {
+                    BreakpointsPanel(store: breakpoints,
+                                     onNavigate: { id, _ in selection = id },   // navigate only — no exec highlight for a breakpoint jump
+                                     onClose: { breakpointsPresented = false })
                 } else {
                     AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
                 }
@@ -100,6 +126,28 @@ struct WorkspaceView: View {
         .navigationSplitViewColumnWidth(min: 220, ideal: 280)
     }
 
+    // MARK: - Breakpoint / execution wiring (M2b-2)
+
+    /// The decompiled type currently shown (first "type:" member); gutter clicks + list rows key off this.
+    private var currentTypeNodeId: String? { code.result?.members.first { $0.id.hasPrefix("type:") }?.id }
+    /// Gutter markers + the exec-line highlight are C#-only (IL line coordinates differ).
+    private var isCSharp: Bool { code.language == "csharp" }
+
+    /// Gutter marker state keyed by resolved line: true = bound & enabled (solid), false = unbound/disabled.
+    private var gutterLines: [Int: Bool] {
+        guard let t = currentTypeNodeId else { return [:] }
+        return Dictionary(breakpoints.breakpoints(forType: t).map { ($0.resolvedLine, $0.bound && $0.enabled) },
+                          uniquingKeysWith: { a, _ in a })
+    }
+    /// The line to highlight for the current pause — only when the stop is in the shown type AND mapped.
+    /// FrameInfo.line == -1 means unmapped: still auto-navigate (via the currentExecution onChange), no line highlight.
+    private var highlightLine: Int? {
+        guard let exec = debug.currentExecution,
+              code.result?.members.contains(where: { $0.id == exec.nodeId }) == true,
+              exec.line >= 0 else { return nil }
+        return exec.line
+    }
+
     @ViewBuilder private var codePane: some View {
         Group {
             if let sel = selection, sel.hasPrefix("res:") {
@@ -107,8 +155,15 @@ struct WorkspaceView: View {
             } else if code.text.isEmpty {
                 ContentUnavailableView("Select a type", systemImage: "curlybraces")
             } else {
-                CodeTextView(result: code.result, scrollToLine: code.scrollTarget,
-                             onNavigate: { id in selection = id })
+                CodeTextView(result: code.result, scrollToLine: highlightLine ?? code.scrollTarget,
+                             onNavigate: { id in selection = id },
+                             typeNodeId: isCSharp ? currentTypeNodeId : nil,
+                             breakpointLines: isCSharp ? gutterLines : [:],
+                             onToggleBreakpoint: { line in
+                                 guard isCSharp, let t = currentTypeNodeId else { return }   // gutter is C#-only
+                                 Task { await breakpoints.toggle(typeNodeId: t, line: line) }
+                             },
+                             highlightLine: isCSharp ? highlightLine : nil)
             }
         }
         .navigationSplitViewColumnWidth(min: 400, ideal: 640)
@@ -137,6 +192,8 @@ struct WorkspaceView: View {
             .keyboardShortcut("a", modifiers: [.command, .option]).hidden()
         Button("") { debugPresented.toggle(); if debugPresented { drawerMode = "debug" } }
             .keyboardShortcut("d", modifiers: [.command, .option]).hidden()
+        Button("") { breakpointsPresented.toggle(); if breakpointsPresented { drawerMode = "breakpoints" } }
+            .keyboardShortcut("b", modifiers: [.command, .option]).hidden()
     }
 
     private var dropHint: some View {

@@ -15,10 +15,17 @@ final class DebugStoreTests: XCTestCase {
         await store.attach()
         for _ in 0..<100 where store.state != .running { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(store.state, .running)
+        XCTAssertNil(store.currentExecution)   // running → no execution location
 
         await store.pause()
         for _ in 0..<100 where store.callStack.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(store.state, .paused)
         XCTAssertTrue(store.callStack.contains { $0.method == "Move" })
+        // The fake's frames have token 0 → unresolvable nodeId → the guard/else keeps currentExecution nil.
+        XCTAssertNil(store.currentExecution)
+
+        await store.resume()
+        for _ in 0..<100 where store.state != .running { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(store.currentExecution)   // resume clears it
     }
 }

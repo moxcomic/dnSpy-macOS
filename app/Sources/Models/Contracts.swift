@@ -69,9 +69,21 @@ struct BytesResult: Codable { let base64: String; let totalSize: Int }
 struct AttachResult: Codable { let ok: Bool; let error: String? }
 struct DebugThread: Codable, Hashable, Identifiable { let id: Int; let name: String }
 struct DebugFrame: Codable, Hashable, Identifiable {
-    let index: Int; let method: String; let location: String; let nodeId: String?
+    let index: Int; let method: String; let location: String; let nodeId: String?; let line: Int
     var id: Int { index }
+    // Tolerant decode: an engine build predating FrameInfo.Line omits `line`; default to the engine's own
+    // "unknown line" sentinel (-1) so older-engine frames still decode. Fresh engines always send it.
+    enum CodingKeys: String, CodingKey { case index, method, location, nodeId, line }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decode(Int.self, forKey: .index)
+        method = try c.decode(String.self, forKey: .method)
+        location = try c.decode(String.self, forKey: .location)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        line = try c.decodeIfPresent(Int.self, forKey: .line) ?? -1
+    }
 }
+struct Breakpoint: Codable, Hashable { let id: Int; let resolvedLine: Int; let bound: Bool }
 struct ThreadsResult: Codable { let threads: [DebugThread] }
 struct CallStackResult: Codable { let frames: [DebugFrame] }
 enum DebugState: String, Codable { case disconnected, connecting, running, paused, exited }

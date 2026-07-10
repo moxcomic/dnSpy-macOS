@@ -6,11 +6,18 @@ struct CodeTextView: NSViewRepresentable {
     let result: DecompileResult?
     var scrollToLine: Int?
     var onNavigate: (String) -> Void = { _ in }
+    var typeNodeId: String?
+    var breakpointLines: [Int: Bool] = [:]
+    var onToggleBreakpoint: (Int) -> Void = { _ in }
+    var highlightLine: Int?
     private let font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
 
     func makeCoordinator() -> Coordinator { Coordinator(onNavigate: onNavigate) }
     final class Coordinator {
         var onNavigate: (String) -> Void
+        var onToggleBreakpoint: (Int) -> Void = { _ in }
+        var ruler: BreakpointRuler?
+        var scrollObserver: NSObjectProtocol?
         var lastText = "\u{1}"; var lastScroll: Int?
         init(onNavigate: @escaping (String) -> Void) { self.onNavigate = onNavigate }
     }
@@ -25,7 +32,27 @@ struct CodeTextView: NSViewRepresentable {
             apply(to: tv)
             context.coordinator.lastText = result?.text ?? ""
         }
+        // Install the breakpoint gutter on the scroll view's vertical ruler.
+        context.coordinator.onToggleBreakpoint = onToggleBreakpoint
+        scroll.hasVerticalRuler = true
+        let ruler = BreakpointRuler(scrollView: scroll, orientation: .verticalRuler)
+        ruler.clientView = scroll.documentView
+        ruler.ruleThickness = 16
+        ruler.onToggle = { [weak coordinator = context.coordinator] line in coordinator?.onToggleBreakpoint(line) }
+        scroll.verticalRulerView = ruler
+        scroll.rulersVisible = true
+        context.coordinator.ruler = ruler
+        // Redraw the ruler as the text scrolls.
+        scroll.contentView.postsBoundsChangedNotifications = true
+        context.coordinator.scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak ruler] _ in
+            MainActor.assumeIsolated { ruler?.needsDisplay = true }   // queue is .main, so this always runs on the main actor
+        }
         return scroll
+    }
+
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        if let o = coordinator.scrollObserver { NotificationCenter.default.removeObserver(o); coordinator.scrollObserver = nil }
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -40,6 +67,11 @@ struct CodeTextView: NSViewRepresentable {
             context.coordinator.lastScroll = line
             DispatchQueue.main.async { jump(to: line, in: tv) }
         }
+        context.coordinator.onToggleBreakpoint = onToggleBreakpoint
+        if context.coordinator.ruler?.breakpointLines != breakpointLines {
+            context.coordinator.ruler?.breakpointLines = breakpointLines
+        }
+        if tv.highlightLine != highlightLine { tv.highlightLine = highlightLine }
     }
 
     private func apply(to tv: NSTextView) {
@@ -68,6 +100,21 @@ struct CodeTextView: NSViewRepresentable {
 /// NSTextView that navigates on ⌘-click of a reference run.
 final class RefClickTextView: NSTextView {
     var onNavigate: (String) -> Void = { _ in }
+    var highlightLine: Int? { didSet { needsDisplay = true } }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let line = highlightLine, let lm = layoutManager, let tc = textContainer else { return }
+        let ns = string as NSString; var n = 1; var found: NSRange?
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length),
+                               options: [.byLines, .substringNotRequired]) { _, r, _, stop in
+            if n == line { found = r; stop.pointee = true }; n += 1
+        }
+        guard let cr = found else { return }
+        var g = lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: cr, actualCharacterRange: nil), in: tc)
+        g.origin.x = 0; g.size.width = bounds.width; g = g.offsetBy(dx: 0, dy: textContainerInset.height)
+        NSColor.systemYellow.withAlphaComponent(0.20).setFill(); g.fill()
+    }
 
     static func scrollable() -> NSScrollView {
         let scroll = NSScrollView()

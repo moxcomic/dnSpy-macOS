@@ -1,10 +1,14 @@
 import Foundation
 
+/// The paused location that drives the source highlight + auto-navigate.
+struct ExecutionLocation: Equatable { let nodeId: String; let line: Int }
+
 @MainActor
 final class DebugStore: ObservableObject {
     @Published var state: DebugState = .disconnected
     @Published var threads: [DebugThread] = []
     @Published var callStack: [DebugFrame] = []
+    @Published var currentExecution: ExecutionLocation?
     @Published var attachError: String?
     @Published var host = "127.0.0.1"
     @Published var port = "56000"
@@ -28,10 +32,17 @@ final class DebugStore: ObservableObject {
             let tid = ev.threadId ?? 1
             Task {
                 let t = await engine.debugThreads(); let cs = await engine.debugCallStack(threadId: tid)
-                if state == .paused { threads = t; callStack = cs }   // ignore if we resumed meanwhile
+                if state == .paused {                                  // ignore if we resumed meanwhile
+                    threads = t; callStack = cs
+                    if let top = cs.first, let nid = top.nodeId {
+                        currentExecution = ExecutionLocation(nodeId: nid, line: top.line)
+                    } else {
+                        currentExecution = nil   // unmapped/empty top frame → no stale highlight (matters on paused→paused, e.g. Step)
+                    }
+                }
             }
         case .running, .disconnected, .exited:
-            threads = []; callStack = []
+            threads = []; callStack = []; currentExecution = nil
         case .connecting:
             break
         }
