@@ -55,4 +55,20 @@ final class JSONRPCConnectionTests: XCTestCase {
                    to: fromEngine.fileHandleForWriting)
         await fulfillment(of: [got], timeout: 2)
     }
+
+    // A response split across two writes is reassembled by the buffered framer.
+    func testReassemblesSplitFrame() async throws {
+        let toEngine = Pipe(); let fromEngine = Pipe()
+        let conn = JSONRPCConnection(input: toEngine.fileHandleForWriting, output: fromEngine.fileHandleForReading)
+        async let a = conn.invoke("m", params: [], as: String.self)
+        let id = readFrames(1, from: toEngine.fileHandleForReading)[0]["id"] as! Int
+        let body = try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "result": "ok"])
+        let full = "Content-Length: \(body.count)\r\n\r\n".data(using: .utf8)! + body
+        let mid = full.count / 2
+        fromEngine.fileHandleForWriting.write(full.prefix(mid))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        fromEngine.fileHandleForWriting.write(full.suffix(from: full.index(full.startIndex, offsetBy: mid)))
+        let ra = try await a
+        XCTAssertEqual(ra, "ok")
+    }
 }
