@@ -9,6 +9,9 @@ final class DebugStore: ObservableObject {
     @Published var threads: [DebugThread] = []
     @Published var callStack: [DebugFrame] = []
     @Published var currentExecution: ExecutionLocation?
+    /// The thread that owns the current pause — the step buttons act on it. Non-published: the buttons
+    /// gate on `state`, not this.
+    private(set) var pausedThreadId: Int?
     @Published var attachError: String?
     @Published var host = "127.0.0.1"
     @Published var port = "56000"
@@ -30,6 +33,7 @@ final class DebugStore: ObservableObject {
         switch ev.state {
         case .paused:
             let tid = ev.threadId ?? 1
+            pausedThreadId = tid
             Task {
                 let t = await engine.debugThreads(); let cs = await engine.debugCallStack(threadId: tid)
                 if state == .paused {                                  // ignore if we resumed meanwhile
@@ -42,7 +46,7 @@ final class DebugStore: ObservableObject {
                 }
             }
         case .running, .disconnected, .exited:
-            threads = []; callStack = []; currentExecution = nil
+            threads = []; callStack = []; currentExecution = nil; pausedThreadId = nil
         case .connecting:
             break
         }
@@ -56,4 +60,8 @@ final class DebugStore: ObservableObject {
     func detach() async { await engine.detach() }
     func pause() async { await engine.pause() }
     func resume() async { await engine.resume() }
+    func step(_ kind: String) async {
+        guard let tid = pausedThreadId else { return }
+        _ = await engine.step(threadId: tid, kind: kind)
+    }
 }
