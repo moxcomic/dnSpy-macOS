@@ -25,5 +25,22 @@ public sealed class FakeDebugSession : IDebugSession
     public void Resume() => Set(DebugState.Running);
     public IReadOnlyList<ThreadInfo> Threads() => new[] { new ThreadInfo(1, "main") };
     public IReadOnlyList<RawFrame> CallStack(long threadId) => Frames;
+
+    public event Action? TypeLoaded;
+    private bool _typesLoaded;
+    private readonly List<(string type, uint token, int offset)> _bps = new();
+
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset)
+    {
+        if (!_typesLoaded) return null;                 // simulate "declaring type not loaded yet"
+        _bps.Add((typeFullName, methodToken, ilOffset));
+        return new object();                            // opaque handle
+    }
+    public void ClearBreakpoint(object handle) { }
+
+    // Test hooks:
+    public void SimulateTypeLoad() { _typesLoaded = true; TypeLoaded?.Invoke(); }
+    public void SimulateHit(RawFrame top) { Frames = new[] { top }; Set(DebugState.Paused, 1); }
+
     public void Dispose() { }
 }

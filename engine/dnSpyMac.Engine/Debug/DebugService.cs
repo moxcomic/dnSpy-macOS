@@ -73,7 +73,7 @@ public sealed class DebugService
                 break;
             }
         var off = f.ILOffset < 0 ? "native" : $"+IL_{f.ILOffset:X4}";
-        return new FrameInfo(f.Index, f.Method, $"{f.Assembly}!{f.Method} {off}", nodeId);
+        return new FrameInfo(f.Index, f.Method, $"{f.Assembly}!{f.Method} {off}", nodeId, -1);
     }
 
     private void OnStateChanged(DebugState state, long? threadId)

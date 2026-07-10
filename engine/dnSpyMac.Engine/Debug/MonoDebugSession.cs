@@ -126,6 +126,12 @@ public sealed class MonoDebugSession : IDebugSession
         catch { return Array.Empty<RawFrame>(); }
     }
 
+#pragma warning disable CS0067   // TypeLoaded is raised for real in Task 3
+    public event Action? TypeLoaded;
+#pragma warning restore CS0067
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset) => null;
+    public void ClearBreakpoint(object handle) { }
+
     public void Detach()
     {
         _stop = true;

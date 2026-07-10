@@ -44,7 +44,8 @@ public record BytesResult(string Base64, long TotalSize);
 // Debugging (M2a). NodeId on a frame is set when the frame's assembly is loaded, so it navigates.
 public record AttachResult(bool Ok, string? Error);
 public record ThreadInfo(long Id, string Name);
-public record FrameInfo(int Index, string Method, string Location, string? NodeId);
+public record FrameInfo(int Index, string Method, string Location, string? NodeId, int Line);
+public record Breakpoint(int Id, int ResolvedLine, bool Bound);
 public record ThreadsResult(ThreadInfo[] Threads);
 public record CallStackResult(FrameInfo[] Frames);
 public record DebugStateEvent(string State, long? ThreadId);   // the debug/state notification payload
