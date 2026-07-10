@@ -118,6 +118,14 @@ final class EngineClient: ObservableObject {
         guard let c = conn else { return [] }
         return (try? await c.invoke("debug/callStack", params: [threadId], as: CallStackResult.self))?.frames ?? []
     }
+    func locals(threadId: Int, frameIndex: Int) async -> [LocalInfo] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("debug/locals", params: [threadId, frameIndex], as: LocalsResult.self))?.locals ?? []
+    }
+    func expandValue(handle: String) async -> [LocalInfo] {
+        guard let c = conn else { return [] }
+        return (try? await c.invoke("debug/expandValue", params: [handle], as: LocalsResult.self))?.locals ?? []
+    }
 
     func setBreakpoint(nodeId: String, line: Int) async -> Breakpoint? {
         guard let c = conn else { return nil }

@@ -86,5 +86,13 @@ struct DebugFrame: Codable, Hashable, Identifiable {
 struct Breakpoint: Codable, Hashable { let id: Int; let resolvedLine: Int; let bound: Bool }
 struct ThreadsResult: Codable { let threads: [DebugThread] }
 struct CallStackResult: Codable { let frames: [DebugFrame] }
+struct LocalInfo: Codable, Hashable {
+    let name: String
+    let value: String
+    let type: String
+    let hasChildren: Bool
+    let handle: String
+}
+struct LocalsResult: Codable { let locals: [LocalInfo] }
 enum DebugState: String, Codable { case disconnected, connecting, running, paused, exited }
 struct DebugStateEvent: Codable { let state: DebugState; let threadId: Int? }

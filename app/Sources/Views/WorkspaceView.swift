@@ -12,9 +12,11 @@ struct WorkspaceView: View {
     @StateObject private var inspector = InspectorStore(engine: EngineClient.shared)
     @StateObject private var debug = DebugStore(engine: EngineClient.shared)
     @StateObject private var breakpoints = BreakpointStore(engine: EngineClient.shared)
+    @StateObject private var variables = VariablesStore(engine: EngineClient.shared)
     @State private var drawerMode = "analyzer"
     @State private var debugPresented = false
     @State private var breakpointsPresented = false
+    @State private var variablesPresented = false
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
     @State private var resizeStartHeight: CGFloat?
@@ -39,21 +41,34 @@ struct WorkspaceView: View {
         // Guarded by `drawerMode ==` so closing a background segment never yanks the visible one away.
         .onChange(of: analyzer.isPresented) { _, on in
             if !on && drawerMode == "analyzer" {
-                if debugPresented { drawerMode = "debug" } else if breakpointsPresented { drawerMode = "breakpoints" }
+                if debugPresented { drawerMode = "debug" } else if breakpointsPresented { drawerMode = "breakpoints" } else if variablesPresented { drawerMode = "variables" }
             }
         }
         .onChange(of: debugPresented) { _, on in
             if !on && drawerMode == "debug" {
-                if analyzer.isPresented { drawerMode = "analyzer" } else if breakpointsPresented { drawerMode = "breakpoints" }
+                if analyzer.isPresented { drawerMode = "analyzer" } else if breakpointsPresented { drawerMode = "breakpoints" } else if variablesPresented { drawerMode = "variables" }
             }
         }
         .onChange(of: breakpointsPresented) { _, on in
             if !on && drawerMode == "breakpoints" {
-                if analyzer.isPresented { drawerMode = "analyzer" } else if debugPresented { drawerMode = "debug" }
+                if analyzer.isPresented { drawerMode = "analyzer" } else if debugPresented { drawerMode = "debug" } else if variablesPresented { drawerMode = "variables" }
+            }
+        }
+        .onChange(of: variablesPresented) { _, on in
+            if !on && drawerMode == "variables" {
+                if analyzer.isPresented { drawerMode = "analyzer" } else if debugPresented { drawerMode = "debug" } else if breakpointsPresented { drawerMode = "breakpoints" }
             }
         }
         .onChange(of: debug.currentExecution) { _, exec in
             if let exec { selection = exec.nodeId }   // jump to the stopped method; highlight follows via highlightLine
+        }
+        // Variables refresh rides debug.state transitions. This relies on the real engine emitting
+        // paused -> running -> paused on a step (MonoDebugSession publishes Running before the pump's Paused,
+        // which also breaks SetState's same-state dedup) so onChange reliably fires clear() then refresh().
+        // (The fake session emits paused -> paused with no Running interlude; that path is test-only.)
+        .onChange(of: debug.state) { _, s in
+            if s == .paused { Task { await variables.refresh(threadId: debug.pausedThreadId ?? 1) } }
+            else { variables.clear() }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
@@ -71,7 +86,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private var bottomDrawer: some View {
-        if analyzer.isPresented || debugPresented || breakpointsPresented {
+        if analyzer.isPresented || debugPresented || breakpointsPresented || variablesPresented {
             Divider()
                 .frame(height: 3).contentShape(Rectangle())
                 .gesture(
@@ -84,8 +99,8 @@ struct WorkspaceView: View {
                         .onEnded { _ in resizeStartHeight = nil }
                 )
             VStack(spacing: 0) {
-                Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug"); Text("Breakpoints").tag("breakpoints") }
-                    .pickerStyle(.segmented).frame(width: 300).padding(.vertical, 4)
+                Picker("", selection: $drawerMode) { Text("Analyzer").tag("analyzer"); Text("Debug").tag("debug"); Text("Breakpoints").tag("breakpoints"); Text("Variables").tag("variables") }
+                    .pickerStyle(.segmented).frame(width: 380).padding(.vertical, 4)
                 if drawerMode == "debug" {
                     DebugPanel(store: debug, onNavigate: { id in selection = id },
                                onClose: { debugPresented = false },
@@ -94,6 +109,8 @@ struct WorkspaceView: View {
                     BreakpointsPanel(store: breakpoints,
                                      onNavigate: { id, _ in selection = id },   // navigate only — no exec highlight for a breakpoint jump
                                      onClose: { breakpointsPresented = false })
+                } else if drawerMode == "variables" {
+                    VariablesPanel(store: variables, onClose: { variablesPresented = false })
                 } else {
                     AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
                 }
@@ -194,6 +211,8 @@ struct WorkspaceView: View {
             .keyboardShortcut("d", modifiers: [.command, .option]).hidden()
         Button("") { breakpointsPresented.toggle(); if breakpointsPresented { drawerMode = "breakpoints" } }
             .keyboardShortcut("b", modifiers: [.command, .option]).hidden()
+        Button("") { variablesPresented.toggle(); if variablesPresented { drawerMode = "variables" } }
+            .keyboardShortcut("v", modifiers: [.command, .option]).hidden()
     }
 
     private var dropHint: some View {
