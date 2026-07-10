@@ -28,7 +28,7 @@ struct WorkspaceView: View {
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }
             inspector.load(id)
-            Task { await code.show(nodeId: (id?.hasPrefix("res:") ?? false) ? nil : id) }
+            Task { await code.show(nodeId: isDecompilable(id) ? id : nil) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             loadDropped(providers); return true
@@ -99,7 +99,7 @@ struct WorkspaceView: View {
             }
         }
         .navigationSplitViewColumnWidth(min: 400, ideal: 640)
-        .overlay(alignment: .top) { if code.loading { ProgressView().controlSize(.small).padding(6) } }
+        .overlay(alignment: .top) { if code.loading && !(selection?.hasPrefix("res:") ?? false) { ProgressView().controlSize(.small).padding(6) } }
         .overlay(alignment: .topTrailing) { if !(selection?.hasPrefix("res:") ?? false) { languagePicker } }
     }
 
@@ -132,6 +132,12 @@ struct WorkspaceView: View {
     private func analyzeSelection() {
         guard let id = selection, let item = store.find(id) else { return }
         analyzer.analyze(nodeId: item.node.id, label: item.node.label, kind: item.node.kind)
+    }
+
+    // Only type/member nodes decompile; asm/ns/res/resfolder show the inspector or a resource view.
+    private func isDecompilable(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return id.hasPrefix("type:") || id.hasPrefix("member:")
     }
 
     private func loadDropped(_ providers: [NSItemProvider]) {

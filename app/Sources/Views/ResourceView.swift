@@ -44,7 +44,7 @@ struct ResourceView: View {
                 ProgressView()
             }
         }
-        .task(id: nodeId) { store.load(nodeId) }
+        .task(id: nodeId) { image = nil; store.load(nodeId) }   // clear the prior image so image→image reloads
     }
 
     private func loadImage() async {
