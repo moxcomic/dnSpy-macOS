@@ -1,0 +1,99 @@
+using DnSpyMac.Engine.Protocol;
+
+namespace DnSpyMac.Engine;
+
+/// Owns the session's breakpoints. Resolves a (nodeId, line) to (typeFullName, method token, IL offset)
+/// via the source map, then binds it to the live session (retrying on type-load and attach). Coded
+/// against IDebugSession — works with the real Mono session or the fake.
+public sealed class BreakpointService
+{
+    private sealed class Bp
+    {
+        public int Id;
+        public string TypeFullName = "";
+        public int ResolvedLine;
+        public uint MethodToken;
+        public int ILOffset;
+        public bool Bound;
+        public object? Handle;
+    }
+
+    private readonly DecompileService _decompile;
+    private readonly Dictionary<int, Bp> _bps = new();
+    private readonly object _gate = new();
+    private int _nextId = 1;
+    private IDebugSession? _session;
+
+    public BreakpointService(DecompileService decompile) => _decompile = decompile;
+
+    public void OnAttach(IDebugSession session)
+    {
+        lock (_gate)
+        {
+            if (_session is not null) _session.TypeLoaded -= BindPending;
+            _session = session;
+            session.TypeLoaded += BindPending;
+            BindPendingLocked();
+        }
+    }
+
+    public void OnDetach()
+    {
+        lock (_gate)
+        {
+            if (_session is not null) _session.TypeLoaded -= BindPending;
+            _session = null;
+            foreach (var bp in _bps.Values) { bp.Bound = false; bp.Handle = null; }
+        }
+    }
+
+    public Breakpoint Set(string nodeId, int line)
+    {
+        var loc = _decompile.LineToLocation(nodeId, line);
+        if (loc is null)
+        {
+            lock (_gate) { var u = new Bp { Id = _nextId++, ResolvedLine = -1 }; _bps[u.Id] = u; return Snapshot(u); }
+        }
+        var (_, moduleIndex, _) = NodeId.Parse(nodeId);
+        int resolvedLine = _decompile.LocationToLine(moduleIndex, loc.Value.methodToken, loc.Value.ilOffset);
+        lock (_gate)
+        {
+            var bp = new Bp
+            {
+                Id = _nextId++,
+                TypeFullName = loc.Value.typeFullName,
+                MethodToken = loc.Value.methodToken,
+                ILOffset = loc.Value.ilOffset,
+                ResolvedLine = resolvedLine,
+            };
+            _bps[bp.Id] = bp;
+            TryBindLocked(bp);
+            return Snapshot(bp);
+        }
+    }
+
+    public bool Clear(int id)
+    {
+        lock (_gate)
+        {
+            if (!_bps.Remove(id, out var bp)) return false;
+            if (bp.Bound && bp.Handle is not null && _session is not null)
+                try { _session.ClearBreakpoint(bp.Handle); } catch { }
+            return true;
+        }
+    }
+
+    public bool Bound(int id) { lock (_gate) { return _bps.TryGetValue(id, out var bp) && bp.Bound; } }
+
+    private void BindPending() { lock (_gate) { BindPendingLocked(); } }
+    private void BindPendingLocked() { foreach (var bp in _bps.Values) TryBindLocked(bp); }
+
+    private void TryBindLocked(Bp bp)
+    {
+        if (bp.Bound || bp.ResolvedLine < 0 || _session is null) return;
+        var handle = _session.SetBreakpoint(bp.TypeFullName, bp.MethodToken, bp.ILOffset);
+        if (handle is not null) { bp.Handle = handle; bp.Bound = true; }
+    }
+
+    private static Breakpoint Snapshot(Bp bp) => new(bp.Id, bp.ResolvedLine, bp.Bound);
+}

@@ -55,4 +55,47 @@ public class DebugTests
         svc.Attach("x", 0);
         Assert.Null(svc.CallStack(1).Frames.Single().NodeId);
     }
+
+    // In-process, no VM: set a breakpoint, then a fake type-load + hit reports the mapped source line
+    // on the top frame (exercises BreakpointService binding + FrameInfo.Line enrichment end to end).
+    [Fact]
+    public void Breakpoint_hit_reports_frame_line()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var decompile = new DecompileService(ws);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+        var typeNodeId = NodeId.Type(i, move.DeclaringType.MDToken.Raw);
+        int moveLine = decompile.Decompile(typeNodeId, "csharp").Members
+            .First(m => m.Id == NodeId.Member(i, move.MDToken.Raw)).Line;
+
+        var loc = decompile.LineToLocation(typeNodeId, moveLine + 1);
+        Assert.NotNull(loc);
+        int expectedLine = decompile.LocationToLine(i, loc!.Value.methodToken, loc.Value.ilOffset);
+
+        var fake = new FakeDebugSession();
+        var svc = new DebugService(ws, () => fake, decompile);
+        svc.Attach("x", 0);                 // injected fake session
+        var bp = svc.SetBreakpoint(typeNodeId, moveLine + 1);
+        Assert.True(bp.ResolvedLine > 0);
+        Assert.Equal(0, fake.BoundBreakpointCount);   // pending: declaring type not loaded yet
+
+        fake.SimulateTypeLoad();            // OnAttach subscribed TypeLoaded → BindPending binds it
+        Assert.Equal(1, fake.BoundBreakpointCount);   // pins the DebugService.Attach → OnAttach wiring
+        fake.SimulateHit(new RawFrame(0, "Move", "SampleLib", loc.Value.methodToken, loc.Value.ilOffset));
+        var top = svc.CallStack(1).Frames[0];
+        Assert.Equal(expectedLine, top.Line);
+    }
+
+    // Production default (no DecompileService injected): breakpoint ops are inert, not crashing.
+    [Fact]
+    public void Breakpoint_ops_are_inert_without_decompile()
+    {
+        var svc = new DebugService(new Workspace());   // no decompile → _breakpoints is null
+        var bp = svc.SetBreakpoint("type:0:2", 5);
+        Assert.Equal(-1, bp.ResolvedLine);
+        Assert.False(bp.Bound);
+        Assert.False(svc.ClearBreakpoint(1));
+    }
 }

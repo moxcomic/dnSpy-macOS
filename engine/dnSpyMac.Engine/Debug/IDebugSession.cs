@@ -18,4 +18,10 @@ public interface IDebugSession : IDisposable
     void Resume();
     IReadOnlyList<ThreadInfo> Threads();
     IReadOnlyList<RawFrame> CallStack(long threadId);
+    /// Set a breakpoint at (declaring-type full name, method metadata token, IL offset). Returns an
+    /// opaque handle, or null if it can't be bound yet (e.g. the type isn't loaded in the target).
+    object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset);
+    void ClearBreakpoint(object handle);
+    /// Raised when a type loads in the target, so pending breakpoints can try to bind.
+    event Action? TypeLoaded;
 }

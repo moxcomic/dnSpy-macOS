@@ -22,7 +22,7 @@ public sealed class RpcApi
         _analyze = new AnalyzeService(ws);
         _inspect = new InspectService(ws);
         _resources = new ResourceService(ws);
-        _debug = new DebugService(ws);
+        _debug = new DebugService(ws, decompile: _decompile);   // decompile drives source-line breakpoints + FrameInfo.Line
     }
 
     private async Task<T> Guarded<T>(Func<T> op)
@@ -72,4 +72,8 @@ public sealed class RpcApi
     public Task<ThreadsResult> DebugThreads() => Guarded(() => _debug.Threads());
     [JsonRpcMethod("debug/callStack")]
     public Task<CallStackResult> DebugCallStack(long threadId) => Guarded(() => _debug.CallStack(threadId));
+    [JsonRpcMethod("debug/setBreakpoint")]
+    public Task<Breakpoint> DebugSetBreakpoint(string nodeId, int line) => Guarded(() => _debug.SetBreakpoint(nodeId, line));
+    [JsonRpcMethod("debug/clearBreakpoint")]
+    public Task<bool> DebugClearBreakpoint(int id) => Guarded(() => _debug.ClearBreakpoint(id));
 }
