@@ -72,4 +72,11 @@ final class EngineClient: ObservableObject {
         let kindsParam: Any = kinds ?? NSNull()
         return (try? await c.invoke("search", params: [query, kindsParam, limit], as: SearchResponse.self))?.results ?? []
     }
+
+    /// Returns nil when the RPC fails (vs. an empty array for a genuine no-results answer), so the
+    /// analyzer can show an error and allow retry instead of caching a false "no results".
+    func analyze(nodeId: String, relation: String) async -> [AnalyzeResult]? {
+        guard let c = conn else { return nil }
+        return (try? await c.invoke("analyze", params: [nodeId, relation], as: AnalyzeResponse.self))?.results
+    }
 }

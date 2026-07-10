@@ -23,3 +23,9 @@ public record DecompileResult(string Language, string Text, MemberLine[] Members
 // Kind ∈ "type","method","field","property","event","string".
 public record SearchResult(string NodeId, string Kind, string Label, string Context);
 public record SearchResponse(SearchResult[] Results);
+
+// An analyze hit (a caller for "usedBy", a callee/accessed member for "uses"). NodeId reuses the
+// tree scheme so results navigate via the existing selection→decompile→scroll path. Kind ∈
+// "type","method","field".
+public record AnalyzeResult(string NodeId, string Kind, string Label, string Context);
+public record AnalyzeResponse(AnalyzeResult[] Results);

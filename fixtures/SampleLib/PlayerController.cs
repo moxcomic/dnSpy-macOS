@@ -11,5 +11,7 @@ public class PlayerController
         _moveSpeed += axis;
     }
 
+    public void Tick(float dt) => Move(dt);
+
     public string Describe() => "player-controller-active";
 }

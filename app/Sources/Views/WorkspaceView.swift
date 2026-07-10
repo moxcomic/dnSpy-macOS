@@ -8,28 +8,20 @@ struct WorkspaceView: View {
     @StateObject private var code = CodeDocument(engine: EngineClient.shared)
     @StateObject private var history = NavigationHistory()
     @StateObject private var search = SearchStore(engine: EngineClient.shared)
+    @StateObject private var analyzer = AnalyzerStore(engine: EngineClient.shared)
     @State private var showQuickOpen = false
     @State private var navigatorMode = "explorer"
+    @State private var resizeStartHeight: CGFloat?
 
     init() { _store = StateObject(wrappedValue: TreeStore(engine: EngineClient.shared)) }
 
     var body: some View {
-        NavigationSplitView {
-            navigatorPane
-        } content: {
-            codePane
-        } detail: {
-            InspectorPlaceholder()
+        VStack(spacing: 0) {
+            splitView
+            analyzerDrawer
         }
         .background { navigationShortcuts }
-        .overlay {
-            if showQuickOpen {
-                Color.black.opacity(0.15).ignoresSafeArea().onTapGesture { showQuickOpen = false }
-                QuickOpenView(store: search,
-                              onPick: { id in selection = id },
-                              onClose: { showQuickOpen = false })
-            }
-        }
+        .overlay { quickOpenOverlay }
         .task { await engine.start() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
@@ -41,12 +33,50 @@ struct WorkspaceView: View {
         }
     }
 
+    private var splitView: some View {
+        NavigationSplitView {
+            navigatorPane
+        } content: {
+            codePane
+        } detail: {
+            InspectorPlaceholder()
+        }
+    }
+
+    @ViewBuilder private var analyzerDrawer: some View {
+        if analyzer.isPresented {
+            Divider()
+                .frame(height: 3).contentShape(Rectangle())
+                .gesture(
+                    DragGesture()
+                        .onChanged { v in
+                            let start = resizeStartHeight ?? analyzer.panelHeight
+                            resizeStartHeight = start
+                            analyzer.panelHeight = min(480, max(120, start - v.translation.height))
+                        }
+                        .onEnded { _ in resizeStartHeight = nil }
+                )
+            AnalyzerPanel(store: analyzer, onNavigate: { id in selection = id })
+                .frame(height: analyzer.panelHeight)
+        }
+    }
+
+    @ViewBuilder private var quickOpenOverlay: some View {
+        if showQuickOpen {
+            Color.black.opacity(0.15).ignoresSafeArea().onTapGesture { showQuickOpen = false }
+            QuickOpenView(store: search,
+                          onPick: { id in selection = id },
+                          onClose: { showQuickOpen = false })
+        }
+    }
+
     @ViewBuilder private var navigatorPane: some View {
         VStack(spacing: 6) {
             Picker("", selection: $navigatorMode) { Text("Explorer").tag("explorer"); Text("Search").tag("search") }
                 .pickerStyle(.segmented).padding(.horizontal, 8).padding(.top, 6)
             if navigatorMode == "explorer" {
-                AssemblyTreeView(store: store, selection: $selection)
+                AssemblyTreeView(store: store, selection: $selection,
+                                 onAnalyze: { node in analyzer.analyze(nodeId: node.id, label: node.label, kind: node.kind) })
                     .overlay { if store.roots.isEmpty { dropHint } }
             } else {
                 SearchSidebarView(store: search, selection: $selection)
@@ -86,11 +116,18 @@ struct WorkspaceView: View {
             .keyboardShortcut("o", modifiers: [.command, .shift]).hidden()
         Button("") { navigatorMode = "search" }
             .keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
+        Button("") { analyzeSelection() }
+            .keyboardShortcut("a", modifiers: [.command, .option]).hidden()
     }
 
     private var dropHint: some View {
         ContentUnavailableView("Drop a .NET assembly", systemImage: "arrow.down.doc",
             description: Text("Drag a .dll or .exe here, or use ⌘O"))
+    }
+
+    private func analyzeSelection() {
+        guard let id = selection, let item = store.find(id) else { return }
+        analyzer.analyze(nodeId: item.node.id, label: item.node.label, kind: item.node.kind)
     }
 
     private func loadDropped(_ providers: [NSItemProvider]) {
