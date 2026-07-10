@@ -20,6 +20,7 @@ public sealed class BreakpointService
 
     private readonly DecompileService _decompile;
     private readonly Dictionary<int, Bp> _bps = new();
+    private readonly object _gate = new();
     private int _nextId = 1;
     private IDebugSession? _session;
 
@@ -27,48 +28,67 @@ public sealed class BreakpointService
 
     public void OnAttach(IDebugSession session)
     {
-        _session = session;
-        session.TypeLoaded += BindPending;
-        BindPending();
+        lock (_gate)
+        {
+            if (_session is not null) _session.TypeLoaded -= BindPending;
+            _session = session;
+            session.TypeLoaded += BindPending;
+            BindPendingLocked();
+        }
     }
 
     public void OnDetach()
     {
-        if (_session is not null) _session.TypeLoaded -= BindPending;
-        _session = null;
-        foreach (var bp in _bps.Values) { bp.Bound = false; bp.Handle = null; }
+        lock (_gate)
+        {
+            if (_session is not null) _session.TypeLoaded -= BindPending;
+            _session = null;
+            foreach (var bp in _bps.Values) { bp.Bound = false; bp.Handle = null; }
+        }
     }
 
     public Breakpoint Set(string nodeId, int line)
     {
         var loc = _decompile.LineToLocation(nodeId, line);
-        var bp = new Bp { Id = _nextId++ };
-        if (loc is null) { bp.ResolvedLine = -1; _bps[bp.Id] = bp; return Snapshot(bp); }
+        if (loc is null)
+        {
+            lock (_gate) { var u = new Bp { Id = _nextId++, ResolvedLine = -1 }; _bps[u.Id] = u; return Snapshot(u); }
+        }
         var (_, moduleIndex, _) = NodeId.Parse(nodeId);
-        bp.TypeFullName = loc.Value.typeFullName;
-        bp.MethodToken = loc.Value.methodToken;
-        bp.ILOffset = loc.Value.ilOffset;
-        // ResolvedLine is the *snapped* line: LineToLocation moves forward to the next executable
-        // point, so map that point's (token, IL offset) back to the line the UI should highlight.
-        bp.ResolvedLine = _decompile.LocationToLine(moduleIndex, loc.Value.methodToken, loc.Value.ilOffset);
-        _bps[bp.Id] = bp;
-        TryBind(bp);
-        return Snapshot(bp);
+        int resolvedLine = _decompile.LocationToLine(moduleIndex, loc.Value.methodToken, loc.Value.ilOffset);
+        lock (_gate)
+        {
+            var bp = new Bp
+            {
+                Id = _nextId++,
+                TypeFullName = loc.Value.typeFullName,
+                MethodToken = loc.Value.methodToken,
+                ILOffset = loc.Value.ilOffset,
+                ResolvedLine = resolvedLine,
+            };
+            _bps[bp.Id] = bp;
+            TryBindLocked(bp);
+            return Snapshot(bp);
+        }
     }
 
     public bool Clear(int id)
     {
-        if (!_bps.Remove(id, out var bp)) return false;
-        if (bp.Bound && bp.Handle is not null && _session is not null)
-            try { _session.ClearBreakpoint(bp.Handle); } catch { }
-        return true;
+        lock (_gate)
+        {
+            if (!_bps.Remove(id, out var bp)) return false;
+            if (bp.Bound && bp.Handle is not null && _session is not null)
+                try { _session.ClearBreakpoint(bp.Handle); } catch { }
+            return true;
+        }
     }
 
-    // Runs on the debugger pump thread while the VM is suspended (via IDebugSession.TypeLoaded). It must
-    // ONLY bind — never Resume/Suspend or otherwise touch VM control, or it will race the pump.
-    private void BindPending() { foreach (var bp in _bps.Values) TryBind(bp); }
+    public bool Bound(int id) { lock (_gate) { return _bps.TryGetValue(id, out var bp) && bp.Bound; } }
 
-    private void TryBind(Bp bp)
+    private void BindPending() { lock (_gate) { BindPendingLocked(); } }
+    private void BindPendingLocked() { foreach (var bp in _bps.Values) TryBindLocked(bp); }
+
+    private void TryBindLocked(Bp bp)
     {
         if (bp.Bound || bp.ResolvedLine < 0 || _session is null) return;
         var handle = _session.SetBreakpoint(bp.TypeFullName, bp.MethodToken, bp.ILOffset);

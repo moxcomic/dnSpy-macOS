@@ -31,10 +31,11 @@ public class BreakpointServiceTests
         Assert.True(bp.ResolvedLine > 0);              // ResolvedLine is the snapped executable line
         Assert.False(bp.Bound);                        // fake reports the type not loaded yet
 
-        fake.SimulateTypeLoad();                       // BindPending runs on the pump thread → binds
-        // The breakpoint is now bound; clear removes it (a bound clear disables the fake handle).
+        Assert.False(svc.Bound(bp.Id));
+        fake.SimulateTypeLoad();
+        Assert.True(svc.Bound(bp.Id));
         Assert.True(svc.Clear(bp.Id));
-        Assert.False(svc.Clear(bp.Id));                // already gone
+        Assert.False(svc.Clear(bp.Id));
     }
 
     // A line with no executable point returns an unbound, unresolved breakpoint.
