@@ -96,3 +96,10 @@ struct LocalInfo: Codable, Hashable {
 struct LocalsResult: Codable { let locals: [LocalInfo] }
 enum DebugState: String, Codable { case disconnected, connecting, running, paused, exited }
 struct DebugStateEvent: Codable { let state: DebugState; let threadId: Int? }
+// Engine→app debug/breakpoint push: netcoredbg's real async bound state + decompiled-mapped line, keyed by
+// engine breakpoint id so the app can move the matching gutter marker (M3b-2).
+struct BreakpointEvent: Decodable {
+    let id: Int
+    let resolvedLine: Int
+    let bound: Bool
+}

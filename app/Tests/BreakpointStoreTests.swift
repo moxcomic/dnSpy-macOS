@@ -44,4 +44,46 @@ final class BreakpointStoreTests: XCTestCase {
         await store.remove(store.all[0])
         XCTAssertTrue(store.all.isEmpty)
     }
+
+    // update(id:) on an empty store is a pure no-op (the engine may push for a breakpoint cleared meanwhile).
+    // Deterministic — needs no live engine.
+    @MainActor
+    func testUpdateByIdNoOpOnEmptyStore() {
+        let store = BreakpointStore(engine: EngineClient.shared)
+        store.update(id: 1, resolvedLine: 9, bound: true)
+        XCTAssertTrue(store.all.isEmpty)
+    }
+
+    // The debug/breakpoint push path: seed a real row via the live engine (same path as testToggleSetEnableRemove),
+    // then update(id:resolvedLine:bound:) by its engine id — assert the marker moves + bound flips, and that a
+    // non-matching id leaves the row untouched.
+    @MainActor
+    func testUpdateByIdMovesRowAndFlipsBound() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        await engine.load(paths: [TreeStoreTests.fixturePath()])
+        let tree = TreeStore(engine: engine); tree.setRoots(engine.assemblies)
+        let asm = try XCTUnwrap(tree.roots.first); await tree.expand(asm)
+        let ns = try XCTUnwrap(asm.children?.first { $0.node.label == "Sample.Game" }); await tree.expand(ns)
+        let type = try XCTUnwrap(ns.children?.first { $0.node.label == "PlayerController" })
+        let typeNodeId = type.node.id
+
+        let store = BreakpointStore(engine: engine)
+        await store.toggle(typeNodeId: typeNodeId, line: 1)
+        XCTAssertEqual(store.all.count, 1)
+        let eid = try XCTUnwrap(store.all[0].engineId)
+        let before = store.all[0]
+
+        // A non-matching id is a no-op — the row is unchanged.
+        store.update(id: eid == 999_999 ? 999_998 : 999_999, resolvedLine: before.resolvedLine + 5, bound: !before.bound)
+        XCTAssertEqual(store.all[0].resolvedLine, before.resolvedLine)
+        XCTAssertEqual(store.all[0].bound, before.bound)
+
+        // The real push: move the resolved line + flip bound, keyed by the engine id.
+        store.update(id: eid, resolvedLine: before.resolvedLine + 5, bound: !before.bound)
+        XCTAssertEqual(store.all[0].resolvedLine, before.resolvedLine + 5)
+        XCTAssertEqual(store.all[0].bound, !before.bound)
+        XCTAssertEqual(store.all[0].engineId, eid)   // identity/id preserved across the update
+    }
 }

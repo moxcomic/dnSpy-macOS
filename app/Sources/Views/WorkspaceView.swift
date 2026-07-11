@@ -30,7 +30,10 @@ struct WorkspaceView: View {
         }
         .background { navigationShortcuts }
         .overlay { quickOpenOverlay }
-        .task { await engine.start() }
+        // Start the engine, then attach the debug/breakpoint subscription (needs conn connected first).
+        // Wired here (not in BreakpointsPanel) because it drives the always-visible gutter marker, so it
+        // must stay active regardless of which bottom drawer is open.
+        .task { await engine.start(); await breakpoints.subscribe() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }

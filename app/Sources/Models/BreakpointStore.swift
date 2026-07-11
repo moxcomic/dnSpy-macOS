@@ -70,6 +70,21 @@ final class BreakpointStore: ObservableObject {
         all.removeAll { $0.localId == row.localId }
     }
 
+    /// Engine→app: netcoredbg's real bound state/line arrived (async). Update the row by engine id — move
+    /// the gutter marker + flip solid/hollow. No-op if no row carries that id (cleared meanwhile).
+    func update(id: Int, resolvedLine: Int, bound: Bool) {
+        guard let i = all.firstIndex(where: { $0.engineId == id }) else { return }
+        all[i].resolvedLine = resolvedLine
+        all[i].bound = bound
+    }
+
+    /// Route debug/breakpoint pushes into update(id:). Call once (mirrors DebugStore.subscribe()).
+    func subscribe() async {
+        await engine.onDebugBreakpoint { [weak self] ev in
+            Task { @MainActor in self?.update(id: ev.id, resolvedLine: ev.resolvedLine, bound: ev.bound) }
+        }
+    }
+
     private func clearEngine(_ row: BreakpointRow) async {
         if let id = row.engineId { _ = await engine.clearBreakpoint(id: id) }
     }
