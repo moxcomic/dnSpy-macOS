@@ -2,6 +2,7 @@
 bin/
 obj/
 engine/publish/
+engine/vendor/netcoredbg/
 app/*.xcodeproj/
 app/build/
 dist/
