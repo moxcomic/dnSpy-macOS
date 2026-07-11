@@ -102,6 +102,10 @@ final class EngineClient: ObservableObject {
         guard let c = conn else { return nil }
         return try? await c.invoke("debug/attach", params: [host, port], as: AttachResult.self)
     }
+    func launch(path: String) async -> AttachResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("debug/launch", params: [path], as: AttachResult.self)
+    }
     func detach() async { _ = try? await conn?.invoke("debug/detach", params: [], as: Bool.self) }
     func pause() async { _ = try? await conn?.invoke("debug/pause", params: [], as: Bool.self) }
     func resume() async { _ = try? await conn?.invoke("debug/resume", params: [], as: Bool.self) }

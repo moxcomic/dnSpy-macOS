@@ -31,4 +31,14 @@ final class DebugStoreTests: XCTestCase {
         XCTAssertNil(store.currentExecution)   // resume clears it
         XCTAssertNil(store.pausedThreadId)   // resume clears the paused thread id
     }
+
+    @MainActor
+    func testLaunchBadPathSurfacesError() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        let store = DebugStore(engine: engine)
+        await store.launch(path: "/nonexistent/does-not-exist.exe")
+        XCTAssertNotNil(store.attachError)   // engine returns Ok=false for a missing file — no mono spawn
+    }
 }

@@ -6,6 +6,8 @@ struct DebugPanel: View {
     var onNavigate: (String) -> Void
     var onClose: () -> Void
     var onSelectFrame: (DebugFrame) -> Void = { _ in }
+    var launchTargets: [AssemblyRef] = []
+    @State private var launchPath: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,6 +18,16 @@ struct DebugPanel: View {
                 TextField("port", text: $store.port).frame(width: 60).textFieldStyle(.roundedBorder)
                 if store.state == .disconnected {
                     Button("Attach") { Task { await store.attach() } }
+                    if !launchTargets.isEmpty {
+                        Picker("", selection: $launchPath) {
+                            ForEach(launchTargets) { a in Text(a.name).tag(a.path) }
+                        }
+                        .frame(maxWidth: 140)
+                        Button("Launch") {
+                            Task { await store.launch(path: launchPath.isEmpty ? (launchTargets.first?.path ?? "") : launchPath) }
+                        }
+                        .disabled(launchTargets.isEmpty)
+                    }
                 } else {
                     Button("Detach") { Task { await store.detach() } }
                 }
