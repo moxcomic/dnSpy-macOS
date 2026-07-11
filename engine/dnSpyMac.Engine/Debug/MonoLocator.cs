@@ -1,16 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
-
-// MonoLocator is deliberately `internal` per the design; this grants the test assembly access
-// (the repo has no InternalsVisibleTo elsewhere, so it must be declared for the out-of-assembly test).
-[assembly: InternalsVisibleTo("dnSpyMac.Engine.Tests")]
 
 namespace DnSpyMac.Engine;
 
 /// Finds the `mono` runtime for launching a target under the debugger, and picks a free loopback port.
 /// Productionizes the loopback tests' PATH lookup so DebugService.Launch can spawn mono.
-internal static class MonoLocator
+public static class MonoLocator
 {
     private static readonly string[] CommonDirs =
     {
