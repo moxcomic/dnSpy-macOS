@@ -116,7 +116,8 @@ public sealed class BreakpointService
             foreach (var candidate in _bps.Values)
                 if (ReferenceEquals(candidate.Handle, handle)) { bp = candidate; break; }
             if (bp is null) return;
-            bp.ResolvedLine = _decompile.LocationToLine(bp.ModuleIndex, bp.MethodToken, ilOffset >= 0 ? ilOffset : 0);
+            int mapped = _decompile.LocationToLine(bp.ModuleIndex, bp.MethodToken, ilOffset >= 0 ? ilOffset : 0);
+            if (mapped >= 0) bp.ResolvedLine = mapped;   // keep the prior resolved line if the offset doesn't map
             bp.Bound = verified;
             snap = Snapshot(bp);
         }
