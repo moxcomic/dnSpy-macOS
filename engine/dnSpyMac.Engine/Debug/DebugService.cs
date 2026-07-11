@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using dnlib.DotNet;
 using DnSpyMac.Engine.Protocol;
 
@@ -12,6 +13,7 @@ public sealed class DebugService
     private readonly DecompileService? _decompile;
     private readonly BreakpointService? _breakpoints;
     private IDebugSession? _session;
+    private Process? _launched;   // the process WE launched (killed on teardown); null when merely attached
     private int _generation;   // bumped on teardown to fence out late events from a disposed/superseded session
 
     public Func<string, object?, Task>? Notify { get; set; }
@@ -45,6 +47,46 @@ public sealed class DebugService
         catch (Exception e) { Teardown(); return new AttachResult(false, e.Message); }
     }
 
+    // Launch `path` under the Mono soft-debugger and attach. Spawns mono with the SDB agent listening,
+    // drains its output, and reuses the Attach retry loop. The launched process is tracked in _launched
+    // and killed on teardown. Run-to-breakpoint: the pump auto-resumes past VMStart, so a breakpoint set
+    // before Launch binds on TypeLoad and hits as the target runs.
+    public AttachResult Launch(string path)
+    {
+        var mono = MonoLocator.Find();
+        if (mono is null) return new AttachResult(false, "mono runtime not found on PATH");
+        if (!File.Exists(path)) return new AttachResult(false, $"assembly not found: {path}");
+        int port = MonoLocator.FreePort();
+        Process proc;
+        try
+        {
+            var psi = new ProcessStartInfo(mono,
+                $"--debugger-agent=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port} \"{path}\"")
+            { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            proc = Process.Start(psi)!;
+            proc.OutputDataReceived += (_, __) => { };   // drain so the child never blocks on a full pipe
+            proc.ErrorDataReceived += (_, __) => { };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+        }
+        catch (Exception e) { return new AttachResult(false, $"launch failed: {e.Message}"); }
+
+        AttachResult attach = new(false, "not attempted");
+        for (int k = 0; k < 60 && !proc.HasExited; k++)
+        {
+            attach = Attach("127.0.0.1", port);   // Attach's leading Teardown kills any PRIOR _launched, not this child
+            if (attach.Ok) break;
+            Thread.Sleep(100);
+        }
+        if (!attach.Ok)
+        {
+            try { proc.Kill(true); } catch { }
+            return new AttachResult(false, $"launch: agent did not connect ({attach.Error})");
+        }
+        _launched = proc;   // set ONLY after a successful attach
+        return attach;
+    }
+
     public void Detach() { try { _session?.Detach(); } catch { } Teardown(); }
     public void Pause() { try { _session?.Suspend(); } catch { } }
     public void Resume() { try { _session?.Resume(); } catch { } }
@@ -69,6 +111,8 @@ public sealed class DebugService
     // Fence out any late events (bump generation), dispose, and clear the current session.
     private void Teardown()
     {
+        try { _launched?.Kill(true); } catch { }
+        _launched = null;
         _breakpoints?.OnDetach();
         _generation++;
         try { _session?.Dispose(); } catch { }
