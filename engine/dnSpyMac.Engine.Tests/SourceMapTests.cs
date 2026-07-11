@@ -26,7 +26,7 @@ public class SourceMapTests
         var dr = svc.Decompile(typeNodeId, "csharp");
         int moveLine = dr.Members.First(m => m.Id == NodeId.Member(i, move.MDToken.Raw)).Line;
 
-        (string typeFullName, uint methodToken, int ilOffset)? loc = null;
+        (string typeFullName, string methodName, uint methodToken, int ilOffset)? loc = null;
         for (int line = moveLine; line < moveLine + 12 && loc is null; line++)
             loc = svc.LineToLocation(typeNodeId, line);
 

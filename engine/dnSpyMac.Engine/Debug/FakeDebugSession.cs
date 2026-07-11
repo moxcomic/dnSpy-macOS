@@ -40,11 +40,16 @@ public sealed class FakeDebugSession : IDebugSession
     private bool _typesLoaded;
     private readonly List<(string type, uint token, int offset)> _bps = new();
 
-    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset)
+    public event Action<object, bool, int>? BreakpointChanged;
+    public object? LastHandle { get; private set; }
+
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset, string methodName)
     {
         if (!_typesLoaded) return null;                 // simulate "declaring type not loaded yet"
         _bps.Add((typeFullName, methodToken, ilOffset));
-        return new object();                            // opaque handle
+        var h = new object();
+        LastHandle = h;
+        return h;                                       // opaque handle (reference identity)
     }
     public void ClearBreakpoint(object handle) { }
 
@@ -52,6 +57,10 @@ public sealed class FakeDebugSession : IDebugSession
     public int BoundBreakpointCount => _bps.Count;   // SetBreakpoint calls that returned a handle (actually bound)
     public void SimulateTypeLoad() { _typesLoaded = true; TypeLoaded?.Invoke(); }
     public void SimulateHit(RawFrame top) { Frames = new[] { top }; Set(DebugState.Paused, 1); }
+
+    // Test hook: drive the async bound-state path that only CoreCLR fires in production.
+    public void SimulateBreakpointChanged(object handle, bool verified, int ilOffset)
+        => BreakpointChanged?.Invoke(handle, verified, ilOffset);
 
     public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
         => (threadId == 1 && frameIndex == 0)

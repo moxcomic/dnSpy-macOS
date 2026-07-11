@@ -25,10 +25,14 @@ public interface IDebugSession : IDisposable
     IReadOnlyList<RawFrame> CallStack(long threadId);
     /// Set a breakpoint at (declaring-type full name, method metadata token, IL offset). Returns an
     /// opaque handle, or null if it can't be bound yet (e.g. the type isn't loaded in the target).
-    object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset);
+    object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset, string methodName);
     void ClearBreakpoint(object handle);
     /// Raised when a type loads in the target, so pending breakpoints can try to bind.
     event Action? TypeLoaded;
+    /// Raised when the target reports a breakpoint's bound state changed: (handle, verified, ilOffset).
+    /// ilOffset is the bound IL offset if the backend exposes it, else -1 (bind at method entry).
+    /// Only CoreCLR fires this; Mono/Fake binding is synchronous.
+    event Action<object, bool, int>? BreakpointChanged;
     /// The given frame's locals (+ `this`), formatted for display, with lazy-expand handles. Empty if not paused.
     IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex);
     /// Children (fields/elements) of the value the handle points at, re-resolved from the live suspension.

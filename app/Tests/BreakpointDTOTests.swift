@@ -13,6 +13,14 @@ final class BreakpointDTOTests: XCTestCase {
         let b = try JSONDecoder().decode(Breakpoint.self, from: Data(json.utf8))
         XCTAssertEqual(b.id, 1); XCTAssertEqual(b.resolvedLine, 6); XCTAssertTrue(b.bound)
     }
+    // The engine→app debug/breakpoint push (netcoredbg's async bound-state/line, keyed by engine id).
+    func testBreakpointEventDecodes() throws {
+        let json = #"{"id":3,"resolvedLine":42,"bound":true}"#.data(using: .utf8)!
+        let ev = try JSONDecoder().decode(BreakpointEvent.self, from: json)
+        XCTAssertEqual(ev.id, 3)
+        XCTAssertEqual(ev.resolvedLine, 42)
+        XCTAssertTrue(ev.bound)
+    }
     // Pins the tolerant decoder: an absent `line` (older engine JSON) defaults to the -1 "unmapped" sentinel.
     func testDebugFrameDefaultsMissingLineToMinusOne() throws {
         let json = #"{"index":0,"method":"X","location":"L","nodeId":null}"#

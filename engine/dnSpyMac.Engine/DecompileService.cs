@@ -82,7 +82,7 @@ public sealed class DecompileService
 
     /// Resolve a type/member nodeId + source line to (declaring-type full name, method token, IL offset),
     /// building + caching the type's source map on demand. Null if the line maps to no executable point.
-    public (string typeFullName, uint methodToken, int ilOffset)? LineToLocation(string nodeId, int line)
+    public (string typeFullName, string methodName, uint methodToken, int ilOffset)? LineToLocation(string nodeId, int line)
     {
         var (_, i, rest) = NodeId.Parse(nodeId);
         var module = _ws.ModuleAt(i);
@@ -93,7 +93,7 @@ public sealed class DecompileService
         var loc = map.LineToLocation(line);
         if (loc is null) return null;
         if (module.ResolveToken(loc.Value.methodToken) is not MethodDef md) return null;
-        return (md.DeclaringType.ReflectionFullName, loc.Value.methodToken, loc.Value.ilOffset);
+        return (md.DeclaringType.ReflectionFullName, md.Name.String, loc.Value.methodToken, loc.Value.ilOffset);
     }
 
     /// The source line for a frame's (method token, IL offset), building the declaring type's map on

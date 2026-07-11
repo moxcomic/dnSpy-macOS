@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json;
 using DnSpyMac.Engine.Protocol;
 
@@ -16,9 +17,15 @@ public sealed class CoreClrDebugSession : IDebugSession
     private volatile bool _initialized;
     private readonly Dictionary<string, string> _moduleNames = new();   // DAP moduleId → assembly simple name (guarded by _gate)
 
+    // The active function-breakpoint set (guarded by _gate). The FuncBp instance IS the opaque handle
+    // (reference identity), so BreakpointChanged/ClearBreakpoint match by reference.
+    private sealed class FuncBp { public string Name = ""; public int DapId = -1; }
+    private readonly List<FuncBp> _funcBps = new();
+
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
     public event Action? TypeLoaded;                     // wired in M3b-2; never fired in M3b-1
+    public event Action<object, bool, int>? BreakpointChanged;   // fired in Task 5
 
     public CoreClrDebugSession(string netcoredbgPath) => _dap = new DapClient(netcoredbgPath);
 
@@ -58,6 +65,7 @@ public sealed class CoreClrDebugSession : IDebugSession
         {
             case "initialized": _initialized = true; break;
             case "module": CaptureModule(body); break;
+            case "breakpoint": OnBreakpointEvent(body); break;
             case "stopped":
                 long tid = 0;
                 if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("threadId", out var t)) tid = t.GetInt64();
@@ -162,11 +170,102 @@ public sealed class CoreClrDebugSession : IDebugSession
     public void Detach() => Dispose();
     public void Dispose() { try { _dap.Dispose(); } catch { } SetState(DebugState.Disconnected, null); }
 
-    // ── Deferred to M3b-2 / M3b-3 ──
+    // ── Breakpoints (M3b-2): function breakpoints via DAP setFunctionBreakpoints ──
+
+    // Register a function breakpoint by "Type.Method" name and (re)send the WHOLE set (DAP setFunctionBreakpoints
+    // REPLACES, never appends). Returns the FuncBp as the opaque handle; the verified state arrives async via
+    // BreakpointChanged (from the response continuation, then any `breakpoint` event). methodToken/ilOffset are
+    // unused — netcoredbg breaks at method entry.
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset, string methodName)
+    {
+        // RECONCILED LIVE (Task 5 Step 4, netcoredbg 3.x on macOS): the accepted name is "Type.Method" with NO
+        // signature and NO assembly qualifier — e.g. "Program.Work" (params dropped, mirroring the frame `name`
+        // seam of Task 4; a namespaced type reads "Ns.Type.Method"). Confirmed end-to-end: netcoredbg async-verifies
+        // this exact string and the breakpoint binds + HITS at method entry.
+        string name = string.IsNullOrEmpty(methodName) ? typeFullName : $"{typeFullName}.{methodName}";
+        var fb = new FuncBp { Name = name };
+        lock (_gate) _funcBps.Add(fb);
+        SendFunctionBreakpoints();
+        return fb;
+    }
+
+    public void ClearBreakpoint(object handle)
+    {
+        lock (_gate) { if (handle is FuncBp fb) _funcBps.Remove(fb); }
+        SendFunctionBreakpoints();
+    }
+
+    // Re-send the whole set. Process the response OFF the caller's stack (a continuation) so BreakpointChanged
+    // never fires synchronously inside BreakpointService's lock (avoids reentrancy). DapClient completes the
+    // Request on the threadpool (RunContinuationsAsynchronously), so the continuation is off the DAP pump too.
+    private void SendFunctionBreakpoints()
+    {
+        FuncBp[] snapshot;
+        lock (_gate) snapshot = _funcBps.ToArray();
+        var args = new { breakpoints = snapshot.Select(b => new { name = b.Name }).ToArray() };
+        _dap.Request("setFunctionBreakpoints", args).ContinueWith(t =>
+        {
+            if (t.Status == TaskStatus.RanToCompletion) ApplyBreakpointResponse(t.Result, snapshot);
+        });
+    }
+
+    // The setFunctionBreakpoints response returns Breakpoint[] in REQUEST ORDER: correlate by index → record
+    // each DAP id, and fire BreakpointChanged with the verified state.
+    // RECONCILED LIVE (netcoredbg 3.x): the response bp is {id:<number>, line, verified} — `verified` is ALWAYS
+    // false at this point. netcoredbg resolves function breakpoints ASYNC and reports the actual bind through a
+    // later `breakpoint` event (see OnBreakpointEvent), so this initial false is expected, not a failure. No
+    // `offset`/`instructionReference` field is present → ReadIlOffset yields -1 (bind at method entry).
+    private void ApplyBreakpointResponse(JsonElement body, FuncBp[] snapshot)
+    {
+        try
+        {
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("breakpoints", out var arr)) return;
+            int idx = 0;
+            foreach (var bpEl in arr.EnumerateArray())
+            {
+                if (idx >= snapshot.Length) break;
+                var fb = snapshot[idx++];
+                bool verified = bpEl.TryGetProperty("verified", out var v) && v.GetBoolean();
+                int id = bpEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number ? idEl.GetInt32() : -1;
+                lock (_gate) { if (id >= 0) fb.DapId = id; }
+                BreakpointChanged?.Invoke(fb, verified, ReadIlOffset(bpEl));
+            }
+        }
+        catch { }
+    }
+
+    // netcoredbg's DAP breakpoint object carries NO IL offset for function breakpoints; -1 means "bind at method
+    // entry" (BreakpointService maps that to the method's first decompiled line).
+    // RECONCILED LIVE (Step 4): neither the setFunctionBreakpoints response ({id,line,verified}) nor the
+    // `breakpoint` event ({endLine,id,line,verified}) exposes "offset"/"instructionReference" — only a source
+    // `line` (0, and in original-source coords → inapplicable to the decompiled view). So this always returns -1;
+    // the "offset" probe stays defensive in case a future netcoredbg starts emitting one.
+    private static int ReadIlOffset(JsonElement bpEl)
+        => bpEl.TryGetProperty("offset", out var o) && o.ValueKind == JsonValueKind.Number ? o.GetInt32() : -1;
+
+    // A `breakpoint` event upgrades a pending function breakpoint to verified once netcoredbg resolves it.
+    // RECONCILED LIVE (netcoredbg 3.x): shape is {"reason":"changed","breakpoint":{endLine,id,line,verified}};
+    // `id` is a number equal to the setFunctionBreakpoints response id. Map DAP id → FuncBp handle and fire
+    // BreakpointChanged. Runs on the DAP pump thread — non-blocking (reads the set + fires the event; no DAP await).
+    private void OnBreakpointEvent(JsonElement body)
+    {
+        try
+        {
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("breakpoint", out var bpEl)) return;
+            int id = bpEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number ? idEl.GetInt32() : -1;
+            if (id < 0) return;
+            FuncBp? fb;
+            lock (_gate) fb = _funcBps.FirstOrDefault(b => b.DapId == id);
+            if (fb is null) return;
+            bool verified = bpEl.TryGetProperty("verified", out var v) && v.GetBoolean();
+            BreakpointChanged?.Invoke(fb, verified, ReadIlOffset(bpEl));
+        }
+        catch { }
+    }
+
+    // ── Deferred to M3b-3 ──
     public void Attach(string host, int port) => throw new NotSupportedException("CoreCLR sessions launch, not attach-by-port");
     public void Step(long threadId, StepKind kind) { /* M3b-3 */ }
-    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset) => null;   // M3b-2
-    public void ClearBreakpoint(object handle) { /* M3b-2 */ }
     public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => Array.Empty<LocalInfo>();   // M3b-3
     public IReadOnlyList<LocalInfo> ExpandValue(string handle) => Array.Empty<LocalInfo>();              // M3b-3
 }

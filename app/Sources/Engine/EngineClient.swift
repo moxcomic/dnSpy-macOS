@@ -147,4 +147,13 @@ final class EngineClient: ObservableObject {
                let ev = try? JSONDecoder().decode(DebugStateEvent.self, from: data) { handler(ev) }
         }
     }
+
+    /// Subscribe to engine→app debug/breakpoint notifications (async bound-state/line updates).
+    func onDebugBreakpoint(_ handler: @escaping @Sendable (BreakpointEvent) -> Void) async {
+        await conn?.register("debug/breakpoint") { msg in
+            let raw: Any? = (msg["params"] as? [Any])?.first ?? msg["params"]
+            if let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
+               let ev = try? JSONDecoder().decode(BreakpointEvent.self, from: data) { handler(ev) }
+        }
+    }
 }

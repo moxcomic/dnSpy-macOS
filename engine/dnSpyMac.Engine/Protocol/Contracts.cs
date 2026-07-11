@@ -51,3 +51,4 @@ public record CallStackResult(FrameInfo[] Frames);
 public record LocalInfo(string Name, string Value, string Type, bool HasChildren, string Handle);
 public record LocalsResult(LocalInfo[] Locals);
 public record DebugStateEvent(string State, long? ThreadId);   // the debug/state notification payload
+public record BreakpointEvent(int Id, int ResolvedLine, bool Bound);   // the debug/breakpoint notification payload

@@ -66,7 +66,7 @@ public sealed class MonoDebugSession : IDebugSession
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
                         case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
-                        case BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
+                        case Mono.Debugger.Soft.BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
                         case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
                     }
@@ -365,10 +365,13 @@ public sealed class MonoDebugSession : IDebugSession
     // breakpoints while the target is still suspended, before the pump's post-loop resume.
     public event Action? TypeLoaded;
 
+    // Never fired: Mono binds synchronously (SetBreakpoint returns the bound handle).
+    public event Action<object, bool, int>? BreakpointChanged;
+
     // Bind a breakpoint at (declaring-type full name, method metadata token, IL offset) over SDB. Returns
     // the BreakpointEventRequest as an opaque handle, or null if the type isn't loaded yet (or the
     // method/offset can't be bound) — the caller keeps it pending and retries on the next TypeLoaded.
-    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset)
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset, string methodName)
     {
         var vm = _vm;
         if (vm is null) return null;
