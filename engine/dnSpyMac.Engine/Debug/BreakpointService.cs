@@ -26,15 +26,20 @@ public sealed class BreakpointService
     private int _nextId = 1;
     private IDebugSession? _session;
 
+    /// Fired when the session reports a breakpoint's binding changed (CoreCLR async bind). DebugService
+    /// wires this to the debug/breakpoint push.
+    public Action<Breakpoint>? OnChanged;
+
     public BreakpointService(DecompileService decompile) => _decompile = decompile;
 
     public void OnAttach(IDebugSession session)
     {
         lock (_gate)
         {
-            if (_session is not null) _session.TypeLoaded -= BindPending;
+            if (_session is not null) { _session.TypeLoaded -= BindPending; _session.BreakpointChanged -= OnBpChanged; }
             _session = session;
             session.TypeLoaded += BindPending;
+            session.BreakpointChanged += OnBpChanged;
             BindPendingLocked();
         }
     }
@@ -43,7 +48,7 @@ public sealed class BreakpointService
     {
         lock (_gate)
         {
-            if (_session is not null) _session.TypeLoaded -= BindPending;
+            if (_session is not null) { _session.TypeLoaded -= BindPending; _session.BreakpointChanged -= OnBpChanged; }
             _session = null;
             foreach (var bp in _bps.Values) { bp.Bound = false; bp.Handle = null; }
         }
@@ -97,6 +102,25 @@ public sealed class BreakpointService
         if (bp.Bound || bp.ResolvedLine < 0 || _session is null) return;
         var handle = _session.SetBreakpoint(bp.TypeFullName, bp.MethodToken, bp.ILOffset, bp.MethodName);
         if (handle is not null) { bp.Handle = handle; bp.Bound = true; }
+    }
+
+    // The session reported a binding change (handle, verified, ilOffset). Map the binding into the DECOMPILED
+    // coordinate system (netcoredbg's own line is original-source and doesn't apply): a real IL offset maps
+    // precisely; -1 means "method entry" → the method's first decompiled line.
+    private void OnBpChanged(object handle, bool verified, int ilOffset)
+    {
+        Breakpoint? snap = null;
+        lock (_gate)
+        {
+            Bp? bp = null;
+            foreach (var candidate in _bps.Values)
+                if (ReferenceEquals(candidate.Handle, handle)) { bp = candidate; break; }
+            if (bp is null) return;
+            bp.ResolvedLine = _decompile.LocationToLine(bp.ModuleIndex, bp.MethodToken, ilOffset >= 0 ? ilOffset : 0);
+            bp.Bound = verified;
+            snap = Snapshot(bp);
+        }
+        OnChanged?.Invoke(snap);
     }
 
     private static Breakpoint Snapshot(Bp bp) => new(bp.Id, bp.ResolvedLine, bp.Bound);
