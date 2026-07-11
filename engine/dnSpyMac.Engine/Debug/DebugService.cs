@@ -24,6 +24,8 @@ public sealed class DebugService
         _factory = factory ?? DefaultFactory;
         _decompile = decompile;
         _breakpoints = decompile is null ? null : new BreakpointService(decompile);
+        if (_breakpoints is not null)
+            _breakpoints.OnChanged = bp => Notify?.Invoke("debug/breakpoint", new BreakpointEvent(bp.Id, bp.ResolvedLine, bp.Bound));
     }
 
     private static IDebugSession DefaultFactory()
