@@ -51,8 +51,11 @@ public sealed class DebugService
     // drains its output, and reuses the Attach retry loop. The launched process is tracked in _launched
     // and killed on teardown. Run-to-breakpoint: the pump auto-resumes past VMStart, so a breakpoint set
     // before Launch binds on TypeLoad and hits as the target runs.
-    public AttachResult Launch(string path)
+    public AttachResult Launch(string path, string targetKind = "mono")
     {
+        if (string.Equals(targetKind, "coreclr", StringComparison.OrdinalIgnoreCase))
+            return LaunchCoreClr(path);
+
         var mono = MonoLocator.Find();
         if (mono is null) return new AttachResult(false, "mono runtime not found on PATH");
         if (!File.Exists(path)) return new AttachResult(false, $"assembly not found: {path}");
@@ -85,6 +88,28 @@ public sealed class DebugService
         }
         _launched = proc;   // set ONLY after a successful attach
         return attach;
+    }
+
+    // Launch `path` under netcoredbg over DAP (the CoreCLR backend). Mirrors Attach's generation fence. The
+    // CoreClrDebugSession owns the netcoredbg subprocess (via DapClient), so — unlike the Mono path — we do
+    // NOT track it in _launched; Teardown's _session.Dispose() tears it down.
+    private AttachResult LaunchCoreClr(string path)
+    {
+        if (!File.Exists(path)) return new AttachResult(false, $"assembly not found: {path}");
+        var netcoredbg = CoreClrLocator.Find();
+        if (netcoredbg is null) return new AttachResult(false, "netcoredbg not found; run scripts/get-netcoredbg.sh");
+        Teardown();
+        var gen = ++_generation;
+        try
+        {
+            var session = new CoreClrDebugSession(netcoredbg);
+            session.StateChanged += (state, tid) => { if (gen == _generation) OnStateChanged(state, tid); };
+            _session = session;
+            session.Launch(path);
+            _breakpoints?.OnAttach(session);
+            return new AttachResult(true, null);
+        }
+        catch (Exception e) { Teardown(); return new AttachResult(false, e.Message); }
     }
 
     public void Detach() { try { _session?.Detach(); } catch { } Teardown(); }
@@ -133,6 +158,10 @@ public sealed class DebugService
                 try { if (_ws.Modules[i].ResolveToken(f.Token) is IMemberDef) nodeId = NodeId.Member(i, f.Token); } catch { }
                 break;
             }
+        else
+            // CoreCLR frame: no metadata token → resolve the method DISPLAY name to a node (M3b-1 seam).
+            // Returns null for bare names (e.g. the FakeDebugSession's "Move"/"Tick"), keeping their nodeId null.
+            nodeId = FrameNameResolver.Resolve(_ws, f.Assembly, f.Method);
         var off = f.ILOffset < 0 ? "native" : $"+IL_{f.ILOffset:X4}";
         int line = _decompile?.LocationToLine(moduleIndex, f.Token, f.ILOffset) ?? -1;
         return new FrameInfo(f.Index, f.Method, $"{f.Assembly}!{f.Method} {off}", nodeId, line);
