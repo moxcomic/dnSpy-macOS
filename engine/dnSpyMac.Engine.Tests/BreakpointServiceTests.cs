@@ -61,4 +61,21 @@ public class BreakpointServiceTests
         Assert.Equal(-1, bp.ResolvedLine);
         Assert.False(bp.Bound);
     }
+
+    [Fact]
+    public void LineToLocation_returns_the_method_name()
+    {
+        var ws = new Workspace();
+        var module = ModuleDefMD.Load(Fixture);
+        var i = ws.Add(module);
+        var decompile = new DecompileService(ws);
+        var move = module.GetTypes().SelectMany(t => t.Methods).First(m => m.Name == "Move");
+        var typeNodeId = NodeId.Type(i, move.DeclaringType.MDToken.Raw);
+        int moveLine = decompile.Decompile(typeNodeId, "csharp").Members
+            .First(m => m.Id == NodeId.Member(i, move.MDToken.Raw)).Line;
+
+        var loc = decompile.LineToLocation(typeNodeId, moveLine + 1);
+        Assert.NotNull(loc);
+        Assert.Equal("Move", loc.Value.methodName);
+    }
 }

@@ -11,6 +11,8 @@ public sealed class BreakpointService
     {
         public int Id;
         public string TypeFullName = "";
+        public string MethodName = "";
+        public int ModuleIndex;
         public int ResolvedLine;
         public uint MethodToken;
         public int ILOffset;
@@ -62,6 +64,8 @@ public sealed class BreakpointService
             {
                 Id = _nextId++,
                 TypeFullName = loc.Value.typeFullName,
+                MethodName = loc.Value.methodName,
+                ModuleIndex = moduleIndex,
                 MethodToken = loc.Value.methodToken,
                 ILOffset = loc.Value.ilOffset,
                 ResolvedLine = resolvedLine,
