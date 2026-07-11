@@ -57,4 +57,16 @@ public class FrameNameResolverTests
         Assert.Null(FrameNameResolver.Resolve(ws, "CoreDebuggee", "NoSuchType.Work()"));
         Assert.Null(FrameNameResolver.Resolve(ws, "NoSuchAssembly", "Program.Work()"));
     }
+
+    [Fact]
+    public void Known_type_unknown_method_falls_back_to_the_type_node()
+    {
+        if (!File.Exists(Dll)) return;   // skipped: run scripts/build-fixtures.sh
+        var ws = LoadFixture();
+        // Program is a real fixture type but has no "DoesNotExist" method → the seam's best-effort
+        // fallback returns the TYPE node (navigation still lands on Program), not null.
+        var node = FrameNameResolver.Resolve(ws, "CoreDebuggee", "Program.DoesNotExist()");
+        Assert.NotNull(node);
+        Assert.StartsWith("type:", node);
+    }
 }
