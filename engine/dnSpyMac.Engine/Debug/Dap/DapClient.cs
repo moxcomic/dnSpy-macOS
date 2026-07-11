@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 
@@ -70,13 +71,23 @@ public sealed class DapClient : IDisposable
                 while (read < len)
                 {
                     int n = stdout.Read(body, read, len - read);
-                    if (n <= 0) return;                   // EOF mid-body
+                    if (n <= 0) break;                    // EOF mid-body
                     read += n;
                 }
+                if (read < len) break;                    // incomplete final frame → stop
                 Dispatch(body);
             }
         }
         catch { /* pump exits on teardown */ }
+        finally { FailAllPending(); }                     // no awaiter may hang once the pump can't deliver
+    }
+
+    // Fault every outstanding request so no awaiter hangs once responses can no longer arrive.
+    private void FailAllPending()
+    {
+        foreach (var seq in _pending.Keys.ToArray())
+            if (_pending.TryRemove(seq, out var tcs))
+                tcs.TrySetException(new Exception("DAP connection closed"));
     }
 
     // Read the header block (bytes up to and including \r\n\r\n) and return the Content-Length, or -1 on EOF.
@@ -129,5 +140,6 @@ public sealed class DapClient : IDisposable
         try { Send(new { seq = Interlocked.Increment(ref _seq), type = "request", command = "disconnect", arguments = new { } }); } catch { }
         try { _proc?.Kill(true); } catch { }
         try { _proc?.Dispose(); } catch { }
+        FailAllPending();
     }
 }
