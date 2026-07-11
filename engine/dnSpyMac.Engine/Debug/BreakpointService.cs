@@ -95,7 +95,7 @@ public sealed class BreakpointService
     private void TryBindLocked(Bp bp)
     {
         if (bp.Bound || bp.ResolvedLine < 0 || _session is null) return;
-        var handle = _session.SetBreakpoint(bp.TypeFullName, bp.MethodToken, bp.ILOffset);
+        var handle = _session.SetBreakpoint(bp.TypeFullName, bp.MethodToken, bp.ILOffset, bp.MethodName);
         if (handle is not null) { bp.Handle = handle; bp.Bound = true; }
     }
 

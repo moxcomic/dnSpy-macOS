@@ -19,6 +19,7 @@ public sealed class CoreClrDebugSession : IDebugSession
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
     public event Action? TypeLoaded;                     // wired in M3b-2; never fired in M3b-1
+    public event Action<object, bool, int>? BreakpointChanged;   // fired in Task 5
 
     public CoreClrDebugSession(string netcoredbgPath) => _dap = new DapClient(netcoredbgPath);
 
@@ -165,7 +166,7 @@ public sealed class CoreClrDebugSession : IDebugSession
     // ── Deferred to M3b-2 / M3b-3 ──
     public void Attach(string host, int port) => throw new NotSupportedException("CoreCLR sessions launch, not attach-by-port");
     public void Step(long threadId, StepKind kind) { /* M3b-3 */ }
-    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset) => null;   // M3b-2
+    public object? SetBreakpoint(string typeFullName, uint methodToken, int ilOffset, string methodName) => null;   // implemented in Task 5
     public void ClearBreakpoint(object handle) { /* M3b-2 */ }
     public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => Array.Empty<LocalInfo>();   // M3b-3
     public IReadOnlyList<LocalInfo> ExpandValue(string handle) => Array.Empty<LocalInfo>();              // M3b-3
