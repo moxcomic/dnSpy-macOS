@@ -63,7 +63,7 @@ public sealed class RpcApi
     [JsonRpcMethod("debug/attach")]
     public Task<AttachResult> DebugAttach(string host, int port) => Guarded(() => _debug.Attach(host, port));
     [JsonRpcMethod("debug/launch")]
-    public Task<AttachResult> DebugLaunch(string path) => Guarded(() => _debug.Launch(path));
+    public Task<AttachResult> DebugLaunch(string path, string targetKind = "mono") => Guarded(() => _debug.Launch(path, targetKind));
     [JsonRpcMethod("debug/detach")]
     public Task<bool> DebugDetach() => Guarded(() => { _debug.Detach(); return true; });
     [JsonRpcMethod("debug/pause")]

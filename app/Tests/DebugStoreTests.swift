@@ -38,7 +38,17 @@ final class DebugStoreTests: XCTestCase {
         await engine.start()
         guard case .connected = engine.state else { return XCTFail("no engine") }
         let store = DebugStore(engine: engine)
-        await store.launch(path: "/nonexistent/does-not-exist.exe")
+        await store.launch(path: "/nonexistent/does-not-exist.exe", targetKind: "mono")
         XCTAssertNotNil(store.attachError)   // engine returns Ok=false for a missing file — no mono spawn
+    }
+
+    @MainActor
+    func testLaunchCoreClrBadPathSurfacesError() async throws {
+        let engine = EngineClient.shared
+        await engine.start()
+        guard case .connected = engine.state else { return XCTFail("no engine") }
+        let store = DebugStore(engine: engine)
+        await store.launch(path: "/nonexistent/does-not-exist.dll", targetKind: "coreclr")
+        XCTAssertNotNil(store.attachError)   // coreclr branch reached; missing file → Ok=false, no netcoredbg spawn
     }
 }
