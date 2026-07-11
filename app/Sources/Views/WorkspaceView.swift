@@ -104,7 +104,8 @@ struct WorkspaceView: View {
                 if drawerMode == "debug" {
                     DebugPanel(store: debug, onNavigate: { id in selection = id },
                                onClose: { debugPresented = false },
-                               onSelectFrame: { frame in if let id = frame.nodeId { debug.currentExecution = ExecutionLocation(nodeId: id, line: frame.line) } })
+                               onSelectFrame: { frame in if let id = frame.nodeId { debug.currentExecution = ExecutionLocation(nodeId: id, line: frame.line) } },
+                               launchTargets: engine.assemblies)
                 } else if drawerMode == "breakpoints" {
                     BreakpointsPanel(store: breakpoints,
                                      onNavigate: { id, _ in selection = id },   // navigate only — no exec highlight for a breakpoint jump
