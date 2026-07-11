@@ -56,6 +56,7 @@ public class MonoLaunchTests
             """);
 
         MonoDebugSession? session = null;
+        DebugService? svc = null;
         try
         {
             var compile = Process.Start(new ProcessStartInfo(mcs, $"-debug -out:\"{exe}\" \"{src}\"") { UseShellExecute = false })!;
@@ -76,7 +77,7 @@ public class MonoLaunchTests
             Assert.True(bpLine > 0, "no mappable line found in Work()");
 
             session = new MonoDebugSession();
-            var svc = new DebugService(ws, () => session, decompile);
+            svc = new DebugService(ws, () => session, decompile);
 
             // Set the breakpoint BEFORE launching (pending; binds on TypeLoad as the launched target runs).
             var bp = svc.SetBreakpoint(typeNodeId, bpLine);
@@ -98,6 +99,7 @@ public class MonoLaunchTests
         }
         finally
         {
+            try { svc?.Detach(); } catch { }
             try { session?.Dispose(); } catch { }
             try { Directory.Delete(dir, true); } catch { }
         }

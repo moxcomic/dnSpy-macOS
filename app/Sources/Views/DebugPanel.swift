@@ -23,10 +23,10 @@ struct DebugPanel: View {
                             ForEach(launchTargets) { a in Text(a.name).tag(a.path) }
                         }
                         .frame(maxWidth: 140)
+                        .onAppear { if launchPath.isEmpty { launchPath = launchTargets.first?.path ?? "" } }
                         Button("Launch") {
                             Task { await store.launch(path: launchPath.isEmpty ? (launchTargets.first?.path ?? "") : launchPath) }
                         }
-                        .disabled(launchTargets.isEmpty)
                     }
                 } else {
                     Button("Detach") { Task { await store.detach() } }
