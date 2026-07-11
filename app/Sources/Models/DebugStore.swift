@@ -57,9 +57,9 @@ final class DebugStore: ObservableObject {
         let r = await engine.attach(host: host, port: Int(port) ?? 0)
         if let r, !r.ok { attachError = r.error ?? "attach failed" }
     }
-    func launch(path: String) async {
+    func launch(path: String, targetKind: String) async {
         attachError = nil
-        let r = await engine.launch(path: path)
+        let r = await engine.launch(path: path, targetKind: targetKind)
         if let r, !r.ok { attachError = r.error ?? "launch failed" }
     }
     func detach() async { await engine.detach() }

@@ -8,6 +8,7 @@ struct DebugPanel: View {
     var onSelectFrame: (DebugFrame) -> Void = { _ in }
     var launchTargets: [AssemblyRef] = []
     @State private var launchPath: String = ""
+    @State private var targetKind: String = "mono"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,8 +25,13 @@ struct DebugPanel: View {
                         }
                         .frame(maxWidth: 140)
                         .onAppear { if launchPath.isEmpty { launchPath = launchTargets.first?.path ?? "" } }
+                        Picker("", selection: $targetKind) {
+                            Text("Mono").tag("mono")
+                            Text("CoreCLR").tag("coreclr")
+                        }
+                        .pickerStyle(.segmented).frame(width: 150)
                         Button("Launch") {
-                            Task { await store.launch(path: launchPath.isEmpty ? (launchTargets.first?.path ?? "") : launchPath) }
+                            Task { await store.launch(path: launchPath.isEmpty ? (launchTargets.first?.path ?? "") : launchPath, targetKind: targetKind) }
                         }
                     }
                 } else {
