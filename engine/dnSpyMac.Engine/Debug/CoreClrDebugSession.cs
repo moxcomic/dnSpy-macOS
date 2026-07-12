@@ -350,11 +350,17 @@ public sealed class CoreClrDebugSession : IDebugSession
     // ({allThreadsContinued:true, threadId}) before that response, followed by stopped{reason:"step"}. So the pump
     // would publish Running on its own; ours just gets there first and netcoredbg's is then deduped by SetState.
     // The belt stays: the ordering is ours by construction (we set Running before the request is even sent), so the
-    // state is guaranteed to CYCLE paused→running→paused rather than depending on a vendor event we don't control.
+    // state is guaranteed to CYCLE paused→running→paused rather than depending on a vendor event we don't control,
+    // and any step variant that does NOT emit `continued` is covered too.
+    // ⚠ NOT TEST-PINNED — DO NOT DELETE THE SetState BELOW ON THE STRENGTH OF A GREEN SUITE. Precisely because
+    // netcoredbg emits `continued` first (and DapClient's pump is a single FIFO thread, so a test cannot observe the
+    // later `stopped` without having already seen it), CoreClrStepLocalsTests' cycle assertion is satisfied by the
+    // VENDOR's event alone: removing this line leaves every test green while dropping the by-construction guarantee.
+    // Pinning it would take a fake DAP adapter that withholds `continued`. Kept deliberately; see that test's doc.
     public void Step(long threadId, StepKind kind)
     {
         string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
-        SetState(DebugState.Running, null);
+        SetState(DebugState.Running, null);   // deliberate + by construction, NOT covered by a live test (see above)
         try { _dap.Request(cmd, new { threadId }).Wait(5_000); } catch { }   // off the pump, like Suspend/Resume
     }
     // The frame's locals + params, flattened from the DAP scopes. netcoredbg already renders `value` as a
@@ -376,22 +382,13 @@ public sealed class CoreClrDebugSession : IDebugSession
                 foreach (var sc in arr.EnumerateArray())
                 {
                     // Skip a statics/globals scope — Mono's Locals surfaces only this+params+locals, and we match it.
-                    // RECONCILED LIVE (Task 4, netcoredbg 3.x / net10.0, raw DAP dump): `scopes` returns EXACTLY ONE
-                    // scope, and its literal is
+                    // MEASURED (Task 4, netcoredbg 3.x / net10.0, raw DAP dump): `scopes` returns EXACTLY ONE scope,
                     //     {"expensive": false, "name": "Locals", "namedVariables": 2, "variablesReference": 1}
-                    // — params AND locals flattened together (the fixture's `a` and `x` both land in it); there is no
-                    // "Arguments"/"Statics"/"Globals" scope at all. So the skip below never fires against netcoredbg.
-                    //
-                    // WHY THIS TESTS THE NAME AND NOT `expensive`: an earlier draft skipped `expensive:true`, which
-                    // was a category error — DAP's `expensive` means "costly to fetch, don't expand me eagerly", NOT
-                    // "these are statics". netcoredbg happens to emit `false`, so that skip was inert; but it is a
-                    // vendor literal we do not control, and had it ever read `true` we would have dropped the ONLY
-                    // scope there is and served an ALWAYS-EMPTY, never-erroring Variables tree. Positive
-                    // identification cannot fail that way: we drop a scope only when we can NAME it as statics.
-                    // Held to ORDINAL EQUALITY (not Contains) for the same reason — an unbounded substring match on a
-                    // display string we don't control could swallow a legitimate scope (say "Locals (Globals view)").
-                    // Statics do still reach the user, but as a synthesized "Static members" CHILD of an expanded
-                    // object (see ReadVariables) — never as a scope.
+                    // — params AND locals already flattened into it (the fixture's `a` and `x` both land there), with
+                    // no "Arguments"/"Statics"/"Globals" scope at all. So this skip never fires against netcoredbg.
+                    // It identifies statics POSITIVELY, by name (ordinal equality, not Contains), rather than by the
+                    // `expensive` flag: DAP's `expensive` means "costly to fetch", NOT "is statics", so keying off it
+                    // would risk silently dropping the ONLY scope there is and serving an always-empty Variables tree.
                     string scopeName = sc.TryGetProperty("name", out var sn) ? (sn.GetString() ?? "") : "";
                     if (scopeName is "Statics" or "Globals" or "Static members") continue;
 
@@ -425,12 +422,14 @@ public sealed class CoreClrDebugSession : IDebugSession
     // — exactly the four fields read below (`evaluateName` is netcoredbg's expression round-trip; we have no watch
     // window yet, so we ignore it), with `value` already rendered as a display string (hence no Mono-style formatter)
     // and `variablesReference:0` marking a leaf.
-    // "Static members": netcoredbg synthesizes this as a CHILD of an expanded object (never as a scope) — and we
-    // deliberately KEEP it. dnSpy's own Locals/Watch shows static members, it arrives already lazy (its own handle,
-    // so it costs nothing until the user expands it), and dropping a node on a display-string match would discard
-    // real data the backend handed us just to look more like Mono, whose omission of statics is a limitation and not
-    // a spec. The two backends are allowed to differ in richness. (The fixture never exercises this: both its locals
-    // are `int` leaves and `Program` is a static class with no static fields — so nothing here expands at all.)
+    // "Static members" — NOT OBSERVED, a forward-looking inference and NOT a measured fact: it never appeared in the
+    // live DAP dump above, because the fixture's locals are two `int` LEAVES (and `Program` is a static class with no
+    // static fields), so nothing here ever expands. The EXPECTATION is that netcoredbg synthesizes such a node as a
+    // CHILD of an expanded object (never as a scope) — and if it does, we deliberately KEEP it: dnSpy's own
+    // Locals/Watch shows static members, it would arrive already lazy (its own handle, so it costs nothing until the
+    // user expands it), and dropping a node on a display-string match would discard real data the backend handed us
+    // just to look more like Mono, whose omission of statics is a limitation and not a spec. The two backends are
+    // allowed to differ in richness. Verify against a fixture with an expandable object before relying on any of this.
     private List<LocalInfo> ReadVariables(int variablesReference)
     {
         var list = new List<LocalInfo>();

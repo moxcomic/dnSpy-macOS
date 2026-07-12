@@ -6,8 +6,22 @@ using Xunit;
 namespace DnSpyMac.Engine.Tests;
 
 /// M3b-3 end-to-end: at a CoreCLR breakpoint in Program.Work, read LOCALS (the param `a`), then STEP OVER
-/// and assert the state CYCLED (a "running" between the two "paused" — the load-bearing interlude the app's
-/// Variables refresh rides on) and that the local `x` is now visible. Self-skips without netcoredbg / fixture.
+/// and assert the state CYCLED (a "running" between the two "paused") and that the local `x` is now visible.
+/// Self-skips without netcoredbg / fixture.
+///
+/// WHAT THE CYCLE ASSERTION DOES AND DOES NOT PROVE — read this before "simplifying" CoreClrDebugSession.Step:
+///   • IT DOES prove the OBSERVABLE BEHAVIOUR the app depends on: the state genuinely cycles paused→running→paused.
+///     That is exactly what `.onChange(of: debug.state)` needs in order to refresh the Variables tree and the
+///     paused-line highlight — the hook fires only on a CHANGE, and SetState dedupes a same-state transition, so a
+///     step that went Paused→Paused would leave the app stale.
+///   • IT DOES NOT pin Step's explicit `SetState(DebugState.Running, null)`. netcoredbg emits its own `continued`
+///     BEFORE the step response and before `stopped`, and DapClient's read-pump is a SINGLE strict-FIFO thread: the
+///     pump publishes "running" off that event, and the Spin(paused) below cannot return until that same thread has
+///     processed the LATER `stopped`. So "running" is already in the captured list from the vendor's event alone —
+///     DELETING Step's explicit publish would leave this test, and the whole suite, GREEN.
+/// The explicit publish is nonetheless kept DELIBERATELY (see the note on Step): it guarantees the transition by
+/// construction, independent of vendor behaviour, and covers any step variant where `continued` is not emitted.
+/// Pinning it would require a fake DAP adapter that withholds `continued`, which we do not have.
 public class CoreClrStepLocalsTests
 {
     private static string RepoRoot()
@@ -42,15 +56,23 @@ public class CoreClrStepLocalsTests
         int workLine = decompile.Decompile(typeNodeId, "csharp").Members
             .First(m => m.Id == NodeId.Member(i, work.MDToken.Raw)).Line;
 
-        var states = new List<string>();      // EVERY debug/state, in order (lock on `states`)
+        var states = new List<string>();      // EVERY debug/state, in order — `states` is the lock for BOTH fields
         long? pausedTid = null;               // the DAP thread id is a large opaque long — do NOT narrow it
+        // BOTH fields are written on the DAP read-pump thread (Notify fires synchronously out of SetState) and read
+        // here on the test thread, so BOTH must be touched under the same lock. `pausedTid` especially: a `long?` is
+        // a 16-byte struct — two stores, not one atomic word — so an unsynchronized read on arm64 can observe
+        // HasValue:true alongside a torn/stale value of 0, and svc.Locals(0, 0) would then answer empty and fail the
+        // test spuriously. These two helpers are the ONLY way the test thread touches it.
+        long? Paused() { lock (states) return pausedTid; }
+        void ClearPaused() { lock (states) pausedTid = null; }
         svc.Notify = (method, payload) =>
         {
             if (method == "debug/state" && payload is DebugStateEvent se)
-            {
-                lock (states) states.Add(se.State);
-                if (se.State == "paused") pausedTid = se.ThreadId;
-            }
+                lock (states)
+                {
+                    states.Add(se.State);
+                    if (se.State == "paused") pausedTid = se.ThreadId;
+                }
             return Task.CompletedTask;
         };
         try
@@ -58,32 +80,34 @@ public class CoreClrStepLocalsTests
             svc.SetBreakpoint(typeNodeId, workLine + 1);
             var attach = svc.Launch(dll, "coreclr");
             Assert.True(attach.Ok, attach.Error);
-            Assert.True(Spin(() => pausedTid != null), "target never paused (stop-at-entry)");
+            Assert.True(Spin(() => Paused() != null), "target never paused (stop-at-entry)");
 
-            pausedTid = null;                          // consume the entry stop; the next Paused is the BP hit
+            ClearPaused();                             // consume the entry stop; the next Paused is the BP hit
             svc.Resume();
-            Assert.True(Spin(() => pausedTid != null), "breakpoint never hit within ~15s");
-            long tid = pausedTid!.Value;
+            Assert.True(Spin(() => Paused() != null), "breakpoint never hit within ~15s");
+            long tid = Paused()!.Value;
 
             // (a) LOCALS at the breakpoint: the param `a` is in scope at Work's entry.
             var locals = svc.Locals(tid, 0).Locals;
             Assert.Contains(locals, l => l.Name == "a");
 
-            // (b) STEP OVER: the state must CYCLE (a "running" between the paused states) — the app's
-            //     Variables refresh + paused-line highlight ride `.onChange(of: debug.state)`, which only
-            //     fires on a CHANGE, and SetState dedupes same-state.
+            // (b) STEP OVER: the state must CYCLE (a "running" between the paused states) — the app's Variables
+            //     refresh + paused-line highlight ride `.onChange(of: debug.state)`, which only fires on a CHANGE,
+            //     and SetState dedupes same-state. Snapshot the log and consume the BP stop in ONE lock, so no
+            //     event can slip between the two.
             int before;
-            lock (states) before = states.Count;
-            pausedTid = null;
+            lock (states) { before = states.Count; pausedTid = null; }
             svc.Step(tid, StepKind.Over);
-            Assert.True(Spin(() => pausedTid != null), "step never landed (no new paused)");
+            Assert.True(Spin(() => Paused() != null), "step never landed (no new paused)");
             string[] after;
             lock (states) after = states.Skip(before).ToArray();
-            Assert.Contains("running", after);         // the load-bearing interlude
+            // The cycle happened. NOTE: this does NOT pin Step's explicit SetState(Running) — netcoredbg's own
+            // `continued` satisfies it too, so deleting that line keeps this green. See the class doc.
+            Assert.Contains("running", after);
             Assert.Contains("paused", after);
 
             // The step landed inside Work, and the local `x` is now in scope.
-            long tid2 = pausedTid!.Value;
+            long tid2 = Paused()!.Value;
             Assert.Contains(svc.CallStack(tid2).Frames, f => f.Method.Contains("Work"));
             Assert.Contains(svc.Locals(tid2, 0).Locals, l => l.Name == "x");
         }
