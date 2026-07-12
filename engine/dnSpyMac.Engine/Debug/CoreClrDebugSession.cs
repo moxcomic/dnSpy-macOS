@@ -63,7 +63,36 @@ public sealed class CoreClrDebugSession : IDebugSession
     // (verified:false — it has not resolved yet), then again from the `breakpoint` event once it actually binds.
     public event Action<object, bool, int>? BreakpointChanged;
 
-    public CoreClrDebugSession(string netcoredbgPath) => _dap = new DapClient(netcoredbgPath);
+    // Every bound in this class comes from these two fields — one place to reason about, one place to change.
+    private readonly int _handshakeTimeoutMs;
+    private readonly int _requestTimeoutMs;
+
+    public CoreClrDebugSession(string netcoredbgPath) : this(netcoredbgPath, 15_000, 5_000) { }
+
+    /// Test seam (CoreClrTimeoutTests): shorten the bounds so the wedged-adapter test runs in milliseconds rather
+    /// than seconds. Production always uses the single-argument constructor's defaults.
+    public CoreClrDebugSession(string netcoredbgPath, int handshakeTimeoutMs, int requestTimeoutMs)
+    {
+        _dap = new DapClient(netcoredbgPath);
+        _handshakeTimeoutMs = handshakeTimeoutMs;
+        _requestTimeoutMs = requestTimeoutMs;
+    }
+
+    // Await a DAP response with a BOUND; false on timeout, and the caller degrades to an empty result.
+    // NEVER go unbounded here. These reads run inside RpcApi.Guarded's process-wide SemaphoreSlim(1,1)
+    // (RpcApi.cs:15,28-32), which serializes EVERY engine RPC — tree, decompile, search, analyze, inspect,
+    // resources. An alive-but-unresponsive netcoredbg would hold that gate forever and freeze the ENTIRE engine,
+    // not just debugging. (A DEAD adapter is already safe: DapClient.ReadPump's `finally { FailAllPending(); }`
+    // faults every pending request. The wedged-but-alive case is what nothing else catches.)
+    // On timeout, return WITHOUT touching t.Result — reading it would block again, unbounded, defeating the point.
+    private bool TryRequest(string command, object? args, out JsonElement body)
+    {
+        body = default;
+        var t = _dap.Request(command, args);
+        if (!t.Wait(_requestTimeoutMs)) return false;   // wedged → degrade to empty AND release the gate
+        body = t.Result;                                // completed; a FAULT throws here → the caller's catch → empty
+        return true;
+    }
 
     private void SetState(DebugState s, long? tid)
     {
@@ -92,12 +121,12 @@ public sealed class CoreClrDebugSession : IDebugSession
         _dap.OnEvent += OnDapEvent;                      // subscribe BEFORE launching so no event is missed
         _dap.Start();
         SetState(DebugState.Connecting, null);
-        if (!_dap.Request("initialize", new { clientID = "dnspy", adapterID = "coreclr", linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path" }).Wait(15_000))
+        if (!_dap.Request("initialize", new { clientID = "dnspy", adapterID = "coreclr", linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path" }).Wait(_handshakeTimeoutMs))
             throw new Exception("netcoredbg: initialize timed out");
-        if (!_dap.Request("launch", new { program, stopAtEntry = true }).Wait(15_000))
+        if (!_dap.Request("launch", new { program, stopAtEntry = true }).Wait(_handshakeTimeoutMs))
             throw new Exception("netcoredbg: launch timed out");
         if (!Spin(() => _initialized, 100)) throw new Exception("netcoredbg: no 'initialized' event");
-        if (!_dap.Request("configurationDone").Wait(15_000))
+        if (!_dap.Request("configurationDone").Wait(_handshakeTimeoutMs))
             throw new Exception("netcoredbg: configurationDone timed out");
     }
 
@@ -147,12 +176,19 @@ public sealed class CoreClrDebugSession : IDebugSession
     {
         try
         {
-            var body = _dap.Request("threads").Result;
+            if (!TryRequest("threads", null, out var body)) return Array.Empty<ThreadInfo>();
             var list = new List<ThreadInfo>();
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("threads", out var arr))
                 foreach (var th in arr.EnumerateArray())
-                    list.Add(new ThreadInfo(th.GetProperty("id").GetInt64(),
-                        th.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : ""));
+                {
+                    // Skip a malformed entry instead of losing the WHOLE list. GetProperty("id") throws when the
+                    // key is absent, and GetInt64() throws on a non-integer — either would hit the outer catch and
+                    // degrade EVERY thread to none. The ValueKind guard is load-bearing: TryGetInt64 itself throws
+                    // InvalidOperationException when ValueKind isn't Number. (Same defence as CallStack's id read.)
+                    if (!th.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number
+                        || !idEl.TryGetInt64(out long id)) continue;
+                    list.Add(new ThreadInfo(id, th.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : ""));
+                }
             return list;
         }
         catch { return Array.Empty<ThreadInfo>(); }
@@ -176,7 +212,11 @@ public sealed class CoreClrDebugSession : IDebugSession
             // await), so the pump can resume/re-stop us mid-flight — the epoch is how we find out on the way back.
             long epoch;
             lock (_gate) epoch = _stopEpoch;
-            var body = _dap.Request("stackTrace", new { threadId }).Result;
+            // Deliberately do NOT clear the frame-id map on a timeout (the catch below still clears on a FAULT).
+            // A timeout says "no answer", not "the ids are stale" — their validity is governed by the epoch check
+            // in FrameIdFor, not by this request's outcome. Clearing here would only force the next Locals into an
+            // extra round-trip against an adapter we already know is wedged, costing another full timeout.
+            if (!TryRequest("stackTrace", new { threadId }, out var body)) return Array.Empty<RawFrame>();
             var raw = new List<RawFrame>();
             var ids = new List<int>();
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("stackFrames", out var arr))
@@ -242,12 +282,12 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     public void Suspend()
     {
-        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("pause", new { threadId = tid }).Wait(5_000); } catch { }
+        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("pause", new { threadId = tid }).Wait(_requestTimeoutMs); } catch { }
     }
 
     public void Resume()
     {
-        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("continue", new { threadId = tid }).Wait(5_000); } catch { }
+        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("continue", new { threadId = tid }).Wait(_requestTimeoutMs); } catch { }
     }
 
     public void Detach() => Dispose();
@@ -369,7 +409,7 @@ public sealed class CoreClrDebugSession : IDebugSession
     {
         string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
         SetState(DebugState.Running, null);   // deliberate + by construction, NOT covered by a live test (see above)
-        try { _dap.Request(cmd, new { threadId }).Wait(5_000); } catch { }   // off the pump, like Suspend/Resume
+        try { _dap.Request(cmd, new { threadId }).Wait(_requestTimeoutMs); } catch { }   // off the pump, like Suspend/Resume
     }
     // The frame's locals + params, flattened from the DAP scopes. netcoredbg already renders `value` as a
     // display string, so (unlike Mono) NO value formatter is needed. Handles are the DAP variablesReference,
@@ -385,7 +425,7 @@ public sealed class CoreClrDebugSession : IDebugSession
             if (frameId < 0) { CallStack(threadId); frameId = FrameIdFor(threadId, frameIndex); }
             if (frameId < 0) return Array.Empty<LocalInfo>();
 
-            var body = _dap.Request("scopes", new { frameId }).Result;
+            if (!TryRequest("scopes", new { frameId }, out var body)) return Array.Empty<LocalInfo>();
             var list = new List<LocalInfo>();
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("scopes", out var arr))
                 foreach (var sc in arr.EnumerateArray())
@@ -442,7 +482,7 @@ public sealed class CoreClrDebugSession : IDebugSession
     private List<LocalInfo> ReadVariables(int variablesReference)
     {
         var list = new List<LocalInfo>();
-        var body = _dap.Request("variables", new { variablesReference }).Result;
+        if (!TryRequest("variables", new { variablesReference }, out var body)) return list;   // wedged → empty
         if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("variables", out var arr))
             foreach (var v in arr.EnumerateArray())
             {
