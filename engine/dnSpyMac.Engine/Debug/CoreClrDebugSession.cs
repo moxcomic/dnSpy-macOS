@@ -73,6 +73,12 @@ public sealed class CoreClrDebugSession : IDebugSession
     /// than seconds. Production always uses the single-argument constructor's defaults.
     public CoreClrDebugSession(string netcoredbgPath, int handshakeTimeoutMs, int requestTimeoutMs)
     {
+        // REJECT non-positive bounds, never clamp them. Task.Wait(-1) is Timeout.Infinite — it waits FOREVER, which
+        // would resurrect through this very seam the unbounded wait that TryRequest's comment below forbids, and with
+        // it the whole-engine freeze this class was hardened against. 0 is refused too: a bound that expires before
+        // the request is even sent is not a shorter timeout, it is a broken session that answers empty to everything.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(handshakeTimeoutMs);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestTimeoutMs);
         _dap = new DapClient(netcoredbgPath);
         _handshakeTimeoutMs = handshakeTimeoutMs;
         _requestTimeoutMs = requestTimeoutMs;
@@ -85,12 +91,25 @@ public sealed class CoreClrDebugSession : IDebugSession
     // not just debugging. (A DEAD adapter is already safe: DapClient.ReadPump's `finally { FailAllPending(); }`
     // faults every pending request. The wedged-but-alive case is what nothing else catches.)
     // On timeout, return WITHOUT touching t.Result — reading it would block again, unbounded, defeating the point.
+    // This bounds the READ only. The matching WRITE hazard — a deaf adapter blocking the send itself, BEFORE we ever
+    // get here — is DapClient's job (see its Send: the frame is queued, never written on this thread).
     private bool TryRequest(string command, object? args, out JsonElement body)
     {
         body = default;
         var t = _dap.Request(command, args);
-        if (!t.Wait(_requestTimeoutMs)) return false;   // wedged → degrade to empty AND release the gate
-        body = t.Result;                                // completed; a FAULT throws here → the caller's catch → empty
+        if (!t.Wait(_requestTimeoutMs))
+        {
+            // Abandoned, but still in DapClient._pending — Dispose's FailAllPending() will eventually fault it with
+            // nobody awaiting, i.e. an UNOBSERVED task exception. Benign here (nothing sets ThrowUnobservedTaskExceptions)
+            // but it is new garbage the old unbounded `.Result` never made, so observe-and-drop it. Costs no wait: the
+            // continuation runs later, on whoever faults the task, and never on this thread.
+            t.ContinueWith(static x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            return false;                               // wedged → degrade to empty AND release the gate
+        }
+        // Wait(int) returned TRUE, so the task is COMPLETE — and if it completed FAULTED, Wait ITSELF already threw the
+        // AggregateException on the line above (→ the caller's catch → empty), so this line is only ever reached on
+        // RanToCompletion. t.Result can therefore neither block nor throw here; it just reads the settled value.
+        body = t.Result;
         return true;
     }
 
