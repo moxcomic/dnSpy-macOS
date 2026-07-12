@@ -13,7 +13,17 @@ public static class LiveTarget
     /// True when any prerequisite is absent (the caller should `return` — a quiet skip). Under DNSPY_REQUIRE_LIVE=1
     /// it throws instead, naming every missing one. A null/empty path means "the tool was not found on PATH".
     public static bool Missing(params (string name, string? path)[] required)
-        => Missing(Environment.GetEnvironmentVariable("DNSPY_REQUIRE_LIVE") == "1", required);
+        => Missing(RequireLive(Environment.GetEnvironmentVariable("DNSPY_REQUIRE_LIVE")), required);
+
+    // Fail-SAFE parsing, deliberately not `== "1"`. A CI author who writes `DNSPY_REQUIRE_LIVE: true` in YAML
+    // (a YAML boolean, delivered as the string "true") must not silently get the un-armed gate — that is exactly
+    // the untested-backend-reports-green failure this class exists to prevent. So anything SET and not explicitly
+    // off arms the gate: an unrecognised value fails loudly (obvious, recoverable) rather than quietly (invisible).
+    internal static bool RequireLive(string? raw)
+        => !string.IsNullOrWhiteSpace(raw)
+           && !raw.Trim().Equals("0", StringComparison.OrdinalIgnoreCase)
+           && !raw.Trim().Equals("false", StringComparison.OrdinalIgnoreCase)
+           && !raw.Trim().Equals("no", StringComparison.OrdinalIgnoreCase);
 
     // Test seam: the flag is injected rather than read from the environment, so LiveTargetTests can pin both
     // branches WITHOUT mutating a process-wide env var that xUnit's parallel test classes would also observe.
@@ -26,7 +36,9 @@ public static class LiveTarget
         if (missing.Length == 0) return false;
         if (requireLive)
             throw new InvalidOperationException(
-                "DNSPY_REQUIRE_LIVE=1, but this live test's prerequisites are missing: " + string.Join(", ", missing) +
+                // Says "is set", not "=1": ANY value but 0/false/no arms the gate (see RequireLive), so naming a
+                // value the caller may not have used would send them hunting for a variable they set correctly.
+                "DNSPY_REQUIRE_LIVE is set, but this live test's prerequisites are missing: " + string.Join(", ", missing) +
                 ". Run scripts/get-netcoredbg.sh and scripts/build-fixtures.sh, and ensure mono/mcs are on PATH.");
         return true;   // quiet skip
     }
