@@ -6,8 +6,8 @@ using Xunit;
 namespace DnSpyMac.Engine.Tests;
 
 /// M3b-3 end-to-end: at a CoreCLR breakpoint in Program.Work, read LOCALS (the param `a`), then STEP OVER
-/// and assert the state CYCLED (a "running" between the two "paused") and that the local `x` is now visible.
-/// Self-skips without netcoredbg / fixture.
+/// and assert the state CYCLED (a "running" between the two "paused") and that the locals are RE-READ at the new
+/// stop. Self-skips without netcoredbg / fixture.
 ///
 /// WHAT THE CYCLE ASSERTION DOES AND DOES NOT PROVE — read this before "simplifying" CoreClrDebugSession.Step:
 ///   • IT DOES prove the OBSERVABLE BEHAVIOUR the app depends on: the state genuinely cycles paused→running→paused.
@@ -106,7 +106,10 @@ public class CoreClrStepLocalsTests
             Assert.Contains("running", after);
             Assert.Contains("paused", after);
 
-            // The step landed inside Work, and the local `x` is now in scope.
+            // The step landed inside Work, and the locals were RE-READ at the NEW stop — i.e. the frame-id map was
+            // rebuilt for the post-step suspension. NOT "`x` newly appeared": MEASURED, `x` is ALREADY visible back
+            // at the breakpoint (the scope reports namedVariables:2 = {a, x}). The assertion still earns its place —
+            // a mutation test showed it distinguishes Work's locals from Main's.
             long tid2 = Paused()!.Value;
             Assert.Contains(svc.CallStack(tid2).Frames, f => f.Method.Contains("Work"));
             Assert.Contains(svc.Locals(tid2, 0).Locals, l => l.Name == "x");
