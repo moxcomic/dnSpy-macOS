@@ -34,7 +34,8 @@ public class MonoLocalsTests
     public void Locals_read_and_expand_against_a_live_target()
     {
         var mono = Which("mono"); var mcs = Which("mcs");
-        if (mono == null || mcs == null) return;   // skipped: no Mono runtime
+        // Quiet skip without a Mono runtime; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("mono", mono), ("mcs", mcs))) return;
 
         var dir = Path.Combine(Path.GetTempPath(), "dnspy-locals-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

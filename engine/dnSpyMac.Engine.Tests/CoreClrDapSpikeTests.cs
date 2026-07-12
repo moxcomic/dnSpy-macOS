@@ -33,7 +33,8 @@ public class CoreClrDapSpikeTests
         string netcoredbg = Path.Combine(root, "engine/vendor/netcoredbg/netcoredbg");
         string dll = Path.Combine(root, "fixtures/CoreDebuggee/bin/Debug/net10.0/CoreDebuggee.dll");
         string programCs = Path.Combine(root, "fixtures/CoreDebuggee/Program.cs");
-        if (!File.Exists(netcoredbg) || !File.Exists(dll)) return;   // skipped: run scripts/get-netcoredbg.sh + build-fixtures.sh
+        // Quiet skip without the prerequisites; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("netcoredbg", netcoredbg), ("CoreDebuggee.dll", dll))) return;
 
         var dap = new DapClient(netcoredbg);
         bool initialized = false, stopped = false;

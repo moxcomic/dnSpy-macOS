@@ -34,7 +34,8 @@ public class MonoLaunchTests
     public void Launch_hits_a_pre_set_breakpoint()
     {
         var mono = Which("mono"); var mcs = Which("mcs");
-        if (mono == null || mcs == null) return;   // skipped: no Mono runtime
+        // Quiet skip without a Mono runtime; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("mono", mono), ("mcs", mcs))) return;
 
         var dir = Path.Combine(Path.GetTempPath(), "dnspy-launch-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

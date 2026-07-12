@@ -29,7 +29,8 @@ public class CoreClrBreakpointTests
         string root = RepoRoot();
         string netcoredbg = Path.Combine(root, "engine/vendor/netcoredbg/netcoredbg");
         string dll = Path.Combine(root, "fixtures/CoreDebuggee/bin/Debug/net10.0/CoreDebuggee.dll");
-        if (!File.Exists(netcoredbg) || !File.Exists(dll)) return;   // run scripts/get-netcoredbg.sh + build-fixtures.sh
+        // Quiet skip without the prerequisites; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("netcoredbg", netcoredbg), ("CoreDebuggee.dll", dll))) return;
 
         var ws = new Workspace();
         var module = ModuleDefMD.Load(dll);
@@ -43,11 +44,11 @@ public class CoreClrBreakpointTests
         int workLine = decompile.Decompile(typeNodeId, "csharp").Members
             .First(m => m.Id == NodeId.Member(i, work.MDToken.Raw)).Line;
 
-        bool bound = false; int? pausedTid = null;
+        bool bound = false; long? pausedTid = null;   // the DAP thread id is a large opaque long — do NOT narrow it
         svc.Notify = (method, payload) =>
         {
             if (method == "debug/breakpoint" && payload is BreakpointEvent be && be.Bound) bound = true;
-            if (method == "debug/state" && payload is DebugStateEvent se && se.State == "paused") pausedTid = (int?)se.ThreadId;
+            if (method == "debug/state" && payload is DebugStateEvent se && se.State == "paused") pausedTid = se.ThreadId;
             return Task.CompletedTask;
         };
         try
