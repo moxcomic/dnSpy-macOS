@@ -32,9 +32,10 @@ public class LiveTargetTests
     [InlineData(null, false)]      // unset ⇒ off (the dev-box default: a quiet skip without mono/netcoredbg)
     [InlineData("", false)]
     [InlineData("   ", false)]
-    [InlineData("0", false)]       // …and the three explicit spellings of "off"
+    [InlineData("0", false)]       // …and the four explicit spellings of "off"
     [InlineData("false", false)]
     [InlineData("no", false)]
+    [InlineData("off", false)]     // the natural antonym of the "on" pinned below — it must MEAN off, not arm the gate
     [InlineData("FALSE", false)]   // off is case-insensitive and trimmed…
     [InlineData(" 0 ", false)]
     [InlineData("1", true)]
