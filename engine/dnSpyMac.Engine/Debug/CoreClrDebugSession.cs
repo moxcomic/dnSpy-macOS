@@ -18,14 +18,24 @@ public sealed class CoreClrDebugSession : IDebugSession
     private readonly Dictionary<string, string> _moduleNames = new();   // DAP moduleId → assembly simple name (guarded by _gate)
 
     // DAP stackFrame ids by OUR frame index, captured at stackTrace time. `scopes` needs the DAP id, not our index.
-    // INVARIANT — the map is valid ONLY while Paused, and ONLY for the ONE thread it was captured from:
-    //   • the ids belong to that thread's CURRENT stop, and netcoredbg RECYCLES them across stops;
-    //   • so they are WHOLLY REPLACED on each successful stackTrace, and CLEARED whenever we leave Paused
-    //     (SetState — the single choke point: resume/step/exit/disconnect) or a stackTrace fails.
-    // Net effect: FrameIdFor yields a LIVE id or -1 (unknown) — never a plausible-but-wrong id, which `scopes`
-    // would happily accept and answer with ANOTHER frame's variables. (both fields guarded by _gate)
+    // INVARIANT — a captured map belongs to ONE thread's ONE stop, and netcoredbg RECYCLES ids across stops, so an
+    // id that outlived its stop would silently address ANOTHER frame. A STOP EPOCH enforces this BY CONSTRUCTION,
+    // not by timing:
+    //   • _stopEpoch is bumped on every `stopped` AND on every transition away from Paused (resume / step / exit /
+    //     disconnect — SetState is the single choke point). Anything that changes "which stop we are in" moves it.
+    //   • CallStack snapshots the epoch BEFORE the (unlocked, in-flight) stackTrace request and commits its ids only
+    //     if the epoch is UNCHANGED on return. A stackTrace overtaken by a `continued`/step/new `stopped` is thus
+    //     DISCARDED — it cannot write dead ids back in behind the clear that just happened. (Its RawFrames are still
+    //     returned; only the id map is withheld.) A FAILED stackTrace likewise leaves no map.
+    //   • FrameIdFor re-checks _frameIdsEpoch == _stopEpoch — one test that subsumes both "same stop" and "still
+    //     paused" — plus the owning thread and the index range.
+    // Net effect: FrameIdFor yields a LIVE id or -1 — never a plausible-but-wrong one, which `scopes` would happily
+    // accept and answer with ANOTHER frame's variables. Callers MUST read -1 as "re-fetch the stack", never as
+    // "close enough". (all four fields guarded by _gate)
     private readonly List<int> _frameIds = new();
     private long _frameIdsThread = -1;   // which thread _frameIds was captured from (-1 = none)
+    private long _stopEpoch;             // bumped on every stop AND every transition away from Paused
+    private long _frameIdsEpoch = -1;    // the _stopEpoch _frameIds was captured in (-1 = none)
 
     // The active function-breakpoint set (guarded by _gate). The FuncBp instance IS the opaque handle
     // (reference identity), so BreakpointChanged/ClearBreakpoint match by reference.
@@ -45,8 +55,10 @@ public sealed class CoreClrDebugSession : IDebugSession
         {
             if (State == s) return;
             State = s;
-            // Frame ids live only while paused: DAP recycles them per stop, so drop them the moment we run.
-            if (s != DebugState.Paused) { _frameIds.Clear(); _frameIdsThread = -1; }
+            // Frame ids live only while paused: DAP recycles them per stop, so drop them the moment we run. Bumping
+            // the epoch does more than clear — it also POISONS any stackTrace still in flight, which would otherwise
+            // commit this dead stop's ids right back over the clear.
+            if (s != DebugState.Paused) { _frameIds.Clear(); _frameIdsThread = -1; _frameIdsEpoch = -1; _stopEpoch++; }
         }
         StateChanged?.Invoke(s, tid);   // OUTSIDE the lock
     }
@@ -85,7 +97,9 @@ public sealed class CoreClrDebugSession : IDebugSession
             case "stopped":
                 long tid = 0;
                 if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("threadId", out var t)) tid = t.GetInt64();
-                lock (_gate) _stoppedThreadId = tid;
+                // A NEW stop → new epoch, even if SetState below dedups (Paused → Paused): the previous stop's frame
+                // ids are dead and recycled, and the epoch is what makes FrameIdFor say so.
+                lock (_gate) { _stoppedThreadId = tid; _stopEpoch++; }
                 SetState(DebugState.Paused, tid);         // opaque threadId — feeds StateChanged + CallStack
                 break;
             case "continued": SetState(DebugState.Running, null); break;
@@ -142,6 +156,10 @@ public sealed class CoreClrDebugSession : IDebugSession
     {
         try
         {
+            // The stop we are asking about. The request below runs with NO lock held (never hold _gate across a DAP
+            // await), so the pump can resume/re-stop us mid-flight — the epoch is how we find out on the way back.
+            long epoch;
+            lock (_gate) epoch = _stopEpoch;
             var body = _dap.Request("stackTrace", new { threadId }).Result;
             var raw = new List<RawFrame>();
             var ids = new List<int>();
@@ -159,22 +177,33 @@ public sealed class CoreClrDebugSession : IDebugSession
                     raw.Add(new RawFrame(i++, method, ResolveAsm(f), 0, -1));
                 }
             }
-            // Replace + record the owner: the ids die with this stop, and belong to THIS thread only.
-            lock (_gate) { _frameIds.Clear(); _frameIds.AddRange(ids); _frameIdsThread = threadId; }
-            return raw;
+            lock (_gate)
+            {
+                // The stop we asked about ended while the request was in flight (resumed/stepped, or a new stop
+                // began) → these ids are already dead and netcoredbg will recycle them. Refuse to commit; a later
+                // FrameIdFor then returns -1 and the caller re-fetches. Committing would resurrect dead ids.
+                // Otherwise: replace + record the owner — the ids die with this stop, and belong to THIS thread only.
+                if (_stopEpoch == epoch)
+                {
+                    _frameIds.Clear(); _frameIds.AddRange(ids);
+                    _frameIdsThread = threadId; _frameIdsEpoch = epoch;
+                }
+            }
+            return raw;                 // the frames themselves are still good to show, on BOTH paths
         }
         // On failure the map would be STALE (ids from an earlier stop) — clear it rather than leave a live-looking lie.
-        catch { lock (_gate) { _frameIds.Clear(); _frameIdsThread = -1; } return Array.Empty<RawFrame>(); }
+        catch { lock (_gate) { _frameIds.Clear(); _frameIdsThread = -1; _frameIdsEpoch = -1; } return Array.Empty<RawFrame>(); }
     }
 
-    // The DAP stackFrame id for (thread, frame index) from the last stackTrace, or -1 if unknown — no map,
-    // a map belonging to a DIFFERENT thread, or an out-of-range index. Callers MUST treat -1 as "re-fetch the
-    // stack", never as a usable id: DAP recycles frame ids per stop, so a stale one would silently address
-    // another frame.
+    // The DAP stackFrame id for (thread, frame index) from the last stackTrace, or -1 if unknown — no map, a map
+    // captured in an OLDER stop (the epoch test also covers "we have since resumed"), a map belonging to a DIFFERENT
+    // thread, or an out-of-range index. Callers MUST treat -1 as "re-fetch the stack", never as a usable id: DAP
+    // recycles frame ids per stop, so a stale one would silently address another frame.
     private int FrameIdFor(long threadId, int frameIndex)
     {
         lock (_gate)
-            return _frameIdsThread == threadId && frameIndex >= 0 && frameIndex < _frameIds.Count
+            return _frameIdsEpoch == _stopEpoch && _frameIdsThread == threadId
+                && frameIndex >= 0 && frameIndex < _frameIds.Count
                 ? _frameIds[frameIndex] : -1;
     }
 
