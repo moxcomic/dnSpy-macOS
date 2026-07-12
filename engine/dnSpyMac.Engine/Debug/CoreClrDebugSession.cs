@@ -17,6 +17,10 @@ public sealed class CoreClrDebugSession : IDebugSession
     private volatile bool _initialized;
     private readonly Dictionary<string, string> _moduleNames = new();   // DAP moduleId → assembly simple name (guarded by _gate)
 
+    // DAP stackFrame ids by OUR frame index, captured at stackTrace time and WHOLLY REPLACED on each call —
+    // DAP frame ids are valid only for the current stop. `scopes` needs the DAP id, not our index. (guarded by _gate)
+    private readonly List<int> _frameIds = new();
+
     // The active function-breakpoint set (guarded by _gate). The FuncBp instance IS the opaque handle
     // (reference identity), so BreakpointChanged/ClearBreakpoint match by reference.
     private sealed class FuncBp { public string Name = ""; public int DapId = -1; }
@@ -128,18 +132,28 @@ public sealed class CoreClrDebugSession : IDebugSession
         {
             var body = _dap.Request("stackTrace", new { threadId }).Result;
             var raw = new List<RawFrame>();
+            var ids = new List<int>();
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("stackFrames", out var arr))
             {
                 int i = 0;
                 foreach (var f in arr.EnumerateArray())
                 {
                     string method = f.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "?") : "?";
+                    ids.Add(f.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number
+                        ? idEl.GetInt32() : -1);
                     raw.Add(new RawFrame(i++, method, ResolveAsm(f), 0, -1));
                 }
             }
+            lock (_gate) { _frameIds.Clear(); _frameIds.AddRange(ids); }   // replace: the ids die with this stop
             return raw;
         }
         catch { return Array.Empty<RawFrame>(); }
+    }
+
+    // The DAP stackFrame id for our frame index (from the last stackTrace), or -1 if we have no map for it.
+    private int FrameIdFor(int frameIndex)
+    {
+        lock (_gate) return frameIndex >= 0 && frameIndex < _frameIds.Count ? _frameIds[frameIndex] : -1;
     }
 
     // The frame's assembly simple name via the module-event table; "" if unmapped.
