@@ -37,6 +37,15 @@ public sealed class MonoDebugSession : IDebugSession
     {
         var ep = new IPEndPoint(IPAddress.Parse(host), port);
         _vm = VirtualMachineManager.Connect(ep);   // throws (SocketException) fast if nothing listens
+        // Bound every reply wait (vendored patch #3; the library's default is infinite). A target that is ALIVE but
+        // SILENT — wedged, not dead — would otherwise block an SDB read forever INSIDE RpcApi's process-wide
+        // semaphore and freeze the whole engine: assembly tree, decompilation, search, analyze, not just debugging.
+        // A DEAD target is already handled (the receive thread sets `disconnected` → VMDisconnectedException).
+        // 10 s is deliberately generous — the claim is "not forever", not "snappy". Threads/CallStack/Locals/
+        // ExpandValue already `catch → return empty` and DebugService wraps Pause/Resume/Step, so the resulting
+        // TimeoutException degrades exactly like CoreCLR's bounded reads do. Best-effort like the request below:
+        // an SDB build that rejects it must not fail the attach.
+        try { _vm.SetReplyTimeout(10_000); } catch { }
         // Enable TypeLoad events so the pump can fire TypeLoaded and let pending breakpoints bind as their
         // declaring types load. Best-effort: a runtime that rejects the request must not fail the attach.
         try { _vm.CreateTypeLoadRequest().Enable(); } catch { }
@@ -65,8 +74,8 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
-                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
-                        case Mono.Debugger.Soft.BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
+                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, SafeThreadId(se)); pause = true; break;
+                        case Mono.Debugger.Soft.BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, SafeThreadId(be)); pause = true; break;
                         case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
                     }
@@ -79,6 +88,35 @@ public sealed class MonoDebugSession : IDebugSession
         }
         catch (VMDisconnectedException) { SetState(DebugState.Disconnected, null); }
         catch { /* pump exits on teardown */ }
+    }
+
+    // The managed thread id of the thread an event fired on — a WIRE read, and never fatal to the pump.
+    //
+    // BOTH halves of `e.Thread.ThreadId` are SDB commands, not fields of the event packet: `Event.Thread` calls
+    // Object_GetInfo when that ThreadMirror isn't cached yet, and `ThreadMirror.ThreadId` calls Thread_GetId.
+    // (Hence the parameter is the EVENT, not a ThreadMirror: `SafeThreadId(e.Thread)` would evaluate `e.Thread` at
+    // the CALL SITE, leaving its wire read outside this try.) Attach now bounds every reply (SetReplyTimeout), so
+    // against a target that is ALIVE but SILENT these throw TimeoutException on the pump thread instead of blocking
+    // on it forever. Letting that reach the pump's outer catch would kill the pump SILENTLY — no state transition at
+    // all — leaving the session permanently deaf: even after the target un-wedges (SIGCONT) it could never report
+    // Paused/Running/Exited again, and the UI would sit on a stale state with no error. So swallow it here and
+    // return null: the EVENT is still true (the agent has already suspended the target for this breakpoint/step), we
+    // just don't know WHICH thread — so the pump still publishes Paused, still withholds the auto-resume, and keeps
+    // pumping. The session then recovers fully the moment the target answers again.
+    //
+    // NOT substitutable by the event's raw thread_id: that is the SDB OBJECT id, whereas ThreadId is the MANAGED
+    // thread id that Threads()/CallStack()/Step() all key off — swapping them would silently corrupt every thread id
+    // the app sees. Null degrades honestly instead (DebugStateEvent.ThreadId is long?, and the app renders a paused
+    // state with an empty call stack) — the same "wire failed → surface nothing" shape Threads()/CallStack()/Locals()
+    // already use.
+    //
+    // VMDisconnectedException is deliberately re-thrown: it means the target is genuinely DEAD, and the pump's outer
+    // handler must keep its existing meaning (SetState(Disconnected) → stop the pump).
+    private static long? SafeThreadId(Mono.Debugger.Soft.Event e)
+    {
+        try { return e.Thread?.ThreadId; }
+        catch (VMDisconnectedException) { throw; }
+        catch { return null; }   // TimeoutException (wedged target) or any other wire failure → id unknown, pump lives
     }
 
     public void Suspend()
