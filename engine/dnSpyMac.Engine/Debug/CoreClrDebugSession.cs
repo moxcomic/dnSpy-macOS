@@ -5,10 +5,15 @@ using DnSpyMac.Engine.Protocol;
 namespace DnSpyMac.Engine;
 
 /// A CoreCLR debug session over netcoredbg's Debug Adapter Protocol (via DapClient), behind IDebugSession.
-/// M3b-1 scope: launch (stop-at-entry) + state + threads + call stack + suspend/resume. Breakpoints,
-/// stepping, and locals are stubbed (M3b-2/M3b-3). Frames carry Token:0/ILOffset:-1 — DebugService.Enrich
-/// resolves them to a tree node by method NAME (DAP gives no metadata token). Cross-thread discipline
-/// mirrors MonoDebugSession: the DAP read-pump fires state transitions; a lock guards State + dedups.
+/// Implements the full IDebugSession surface over DAP: launch (stop-at-entry) + state + threads + call stack
+/// + suspend/resume (M3b-1), function breakpoints (M3b-2), and stepping + locals/expand (M3b-3). Attach is
+/// NotSupported — we launch netcoredbg ourselves rather than attaching by port.
+/// Two DAP-imposed seams to keep in mind:
+///   • Frames carry Token:0/ILOffset:-1 (DAP exposes no metadata token) — DebugService.Enrich resolves them to
+///     a tree node by method NAME, and breakpoints bind by the "Type.Method" name for the same reason.
+///   • Locals handles ARE the DAP variablesReference: valid ONLY for the current stop, never cached across one.
+/// Cross-thread discipline mirrors MonoDebugSession: the DAP read-pump fires state transitions; a lock guards
+/// State + dedups. The pump must never block on a DAP response (see OnDapEvent).
 public sealed class CoreClrDebugSession : IDebugSession
 {
     private readonly DapClient _dap;
@@ -17,6 +22,32 @@ public sealed class CoreClrDebugSession : IDebugSession
     private volatile bool _initialized;
     private readonly Dictionary<string, string> _moduleNames = new();   // DAP moduleId → assembly simple name (guarded by _gate)
 
+    // DAP stackFrame ids by OUR frame index, captured at stackTrace time. `scopes` needs the DAP id, not our index.
+    // INVARIANT — a captured map belongs to ONE thread's ONE stop. DAP guarantees NO id stability and NO non-reuse
+    // across stops (an id is only valid for the suspension it was issued in), so we lean on no vendor behaviour.
+    // MEASURED (Task 4, netcoredbg 3.x, raw DAP probe over 8 consecutive stops): ids are currently MONOTONIC and
+    // never reused ([0], [1,2], [3,4] … [13,14], zero overlap), and a DEAD id FAILS CLOSED — `scopes` with it answers
+    // success:false (0x80004005) rather than serving some other frame. The REAL hazard, also MEASURED, is a LIVE id
+    // belonging to the WRONG FRAME OR THREAD: that one IS served silently (a probe passing the CALLER's live frame id
+    // got `Main`'s locals where `Work`'s were expected). A STOP EPOCH plus the (thread, index) checks exclude it BY
+    // CONSTRUCTION, not by timing:
+    //   • _stopEpoch is bumped on every `stopped` AND on every transition away from Paused (resume / step / exit /
+    //     disconnect — SetState is the single choke point). Anything that changes "which stop we are in" moves it.
+    //   • CallStack snapshots the epoch BEFORE the (unlocked, in-flight) stackTrace request and commits its ids only
+    //     if the epoch is UNCHANGED on return. A stackTrace overtaken by a `continued`/step/new `stopped` is thus
+    //     DISCARDED — it cannot write dead ids back in behind the clear that just happened. (Its RawFrames are still
+    //     returned; only the id map is withheld.) A FAILED stackTrace likewise leaves no map.
+    //   • FrameIdFor re-checks _frameIdsEpoch == _stopEpoch — one test that subsumes both "same stop" and "still
+    //     paused" — plus the owning thread and the index range.
+    // Net effect: FrameIdFor yields THIS thread's, THIS frame's, still-live id — or -1. Callers MUST read -1 as
+    // "re-fetch the stack", never as "close enough". The epoch guard is DEFENCE IN DEPTH: it does not depend on
+    // netcoredbg's id-allocation strategy, so do NOT remove it on the grounds that ids look monotonic today.
+    // (all four fields guarded by _gate)
+    private readonly List<int> _frameIds = new();
+    private long _frameIdsThread = -1;   // which thread _frameIds was captured from (-1 = none)
+    private long _stopEpoch;             // bumped on every stop AND every transition away from Paused
+    private long _frameIdsEpoch = -1;    // the _stopEpoch _frameIds was captured in (-1 = none)
+
     // The active function-breakpoint set (guarded by _gate). The FuncBp instance IS the opaque handle
     // (reference identity), so BreakpointChanged/ClearBreakpoint match by reference.
     private sealed class FuncBp { public string Name = ""; public int DapId = -1; }
@@ -24,15 +55,28 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
-    public event Action? TypeLoaded;                     // wired in M3b-2; never fired in M3b-1
-    public event Action<object, bool, int>? BreakpointChanged;   // fired in Task 5
+    // Declared to satisfy IDebugSession, but NEVER invoked here (only Mono/Fake fire it): netcoredbg resolves
+    // pending function breakpoints ITSELF as types load and reports the bind through a `breakpoint` event, so
+    // there is nothing for a TypeLoaded re-bind pass to do. BreakpointService still subscribes; it just never runs.
+    public event Action? TypeLoaded;
+    // Fired on BOTH legs of netcoredbg's async bind: once from the setFunctionBreakpoints response continuation
+    // (verified:false — it has not resolved yet), then again from the `breakpoint` event once it actually binds.
+    public event Action<object, bool, int>? BreakpointChanged;
 
     public CoreClrDebugSession(string netcoredbgPath) => _dap = new DapClient(netcoredbgPath);
 
     private void SetState(DebugState s, long? tid)
     {
-        lock (_gate) { if (State == s) return; State = s; }
-        StateChanged?.Invoke(s, tid);
+        lock (_gate)
+        {
+            if (State == s) return;
+            State = s;
+            // Frame ids live only while paused: DAP scopes them to the current suspension, so drop them the moment we
+            // run. Bumping the epoch does more than clear — it also POISONS any stackTrace still in flight, which
+            // would otherwise commit this dead stop's ids right back over the clear.
+            if (s != DebugState.Paused) { _frameIds.Clear(); _frameIdsThread = -1; _frameIdsEpoch = -1; _stopEpoch++; }
+        }
+        StateChanged?.Invoke(s, tid);   // OUTSIDE the lock
     }
 
     private static bool Spin(Func<bool> cond, int iters)
@@ -69,7 +113,9 @@ public sealed class CoreClrDebugSession : IDebugSession
             case "stopped":
                 long tid = 0;
                 if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("threadId", out var t)) tid = t.GetInt64();
-                lock (_gate) _stoppedThreadId = tid;
+                // A NEW stop → new epoch, even if SetState below dedups (Paused → Paused): the previous stop's frame
+                // ids are dead, and the epoch is what makes FrameIdFor say so.
+                lock (_gate) { _stoppedThreadId = tid; _stopEpoch++; }
                 SetState(DebugState.Paused, tid);         // opaque threadId — feeds StateChanged + CallStack
                 break;
             case "continued": SetState(DebugState.Running, null); break;
@@ -126,20 +172,57 @@ public sealed class CoreClrDebugSession : IDebugSession
     {
         try
         {
+            // The stop we are asking about. The request below runs with NO lock held (never hold _gate across a DAP
+            // await), so the pump can resume/re-stop us mid-flight — the epoch is how we find out on the way back.
+            long epoch;
+            lock (_gate) epoch = _stopEpoch;
             var body = _dap.Request("stackTrace", new { threadId }).Result;
             var raw = new List<RawFrame>();
+            var ids = new List<int>();
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("stackFrames", out var arr))
             {
                 int i = 0;
                 foreach (var f in arr.EnumerateArray())
                 {
                     string method = f.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "?") : "?";
+                    // -1 (not an exception) on a non-Int32 id: GetInt32() would throw on 1.5 or 2^40, and the outer
+                    // catch would swallow it — degrading the ENTIRE call stack to empty. The ValueKind guard is load-
+                    // bearing: TryGetInt32 itself throws InvalidOperationException when ValueKind isn't Number.
+                    ids.Add(f.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number
+                        && idEl.TryGetInt32(out var fid) ? fid : -1);
                     raw.Add(new RawFrame(i++, method, ResolveAsm(f), 0, -1));
                 }
             }
-            return raw;
+            lock (_gate)
+            {
+                // The stop we asked about ended while the request was in flight (resumed/stepped, or a new stop
+                // began) → these ids are already dead. Refuse to commit; a later FrameIdFor then returns -1 and the
+                // caller re-fetches. Committing would resurrect ids from a stop that is over.
+                // Otherwise: replace + record the owner — the ids die with this stop, and belong to THIS thread only.
+                if (_stopEpoch == epoch)
+                {
+                    _frameIds.Clear(); _frameIds.AddRange(ids);
+                    _frameIdsThread = threadId; _frameIdsEpoch = epoch;
+                }
+            }
+            return raw;                 // the frames themselves are still good to show, on BOTH paths
         }
-        catch { return Array.Empty<RawFrame>(); }
+        // On failure the map would be STALE (ids from an earlier stop) — clear it rather than leave a live-looking lie.
+        catch { lock (_gate) { _frameIds.Clear(); _frameIdsThread = -1; _frameIdsEpoch = -1; } return Array.Empty<RawFrame>(); }
+    }
+
+    // The DAP stackFrame id for (thread, frame index) from the last stackTrace, or -1 if unknown — no map, a map
+    // captured in an OLDER stop (the epoch test also covers "we have since resumed"), a map belonging to a DIFFERENT
+    // thread, or an out-of-range index. All three checks earn their keep: a DEAD id fails closed at netcoredbg
+    // (`scopes` → success:false), but a LIVE id for the WRONG frame or thread is answered SILENTLY with that other
+    // frame's variables (MEASURED) — the (epoch, thread, index) triple is what rules that out. Callers MUST treat
+    // -1 as "re-fetch the stack", never as a usable id.
+    private int FrameIdFor(long threadId, int frameIndex)
+    {
+        lock (_gate)
+            return _frameIdsEpoch == _stopEpoch && _frameIdsThread == threadId
+                && frameIndex >= 0 && frameIndex < _frameIds.Count
+                ? _frameIds[frameIndex] : -1;
     }
 
     // The frame's assembly simple name via the module-event table; "" if unmapped.
@@ -263,9 +346,115 @@ public sealed class CoreClrDebugSession : IDebugSession
         catch { }
     }
 
-    // ── Deferred to M3b-3 ──
+    // ── Stepping + locals (M3b-3); attach is not a CoreCLR concept here — we launch netcoredbg ourselves ──
     public void Attach(string host, int port) => throw new NotSupportedException("CoreCLR sessions launch, not attach-by-port");
-    public void Step(long threadId, StepKind kind) { /* M3b-3 */ }
-    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => Array.Empty<LocalInfo>();   // M3b-3
-    public IReadOnlyList<LocalInfo> ExpandValue(string handle) => Array.Empty<LocalInfo>();              // M3b-3
+    // Single-step the given thread. Publish Running FIRST — this is LOAD-BEARING, not cosmetic: the app
+    // refreshes the Variables tree and the paused-line highlight on `.onChange(of: debug.state){ if s == .paused }`
+    // (WorkspaceView.swift:72-73), and SetState DEDUPES a same-state transition — so a step that went
+    // Paused→Paused would leave the app stale. MonoDebugSession.Step publishes Running before its resume for
+    // exactly this reason.
+    // RECONCILED LIVE (Task 4, raw DAP dump): all three commands are accepted as `stepIn`/`next`/`stepOut` with
+    // {threadId} and each answers success:{} — and netcoredbg DOES emit its own `continued`
+    // ({allThreadsContinued:true, threadId}) before that response, followed by stopped{reason:"step"}. So the pump
+    // would publish Running on its own; ours just gets there first and netcoredbg's is then deduped by SetState.
+    // The belt stays: the ordering is ours by construction (we set Running before the request is even sent), so the
+    // state is guaranteed to CYCLE paused→running→paused rather than depending on a vendor event we don't control,
+    // and any step variant that does NOT emit `continued` is covered too.
+    // ⚠ NOT TEST-PINNED — DO NOT DELETE THE SetState BELOW ON THE STRENGTH OF A GREEN SUITE. Precisely because
+    // netcoredbg emits `continued` first (and DapClient's pump is a single FIFO thread, so a test cannot observe the
+    // later `stopped` without having already seen it), CoreClrStepLocalsTests' cycle assertion is satisfied by the
+    // VENDOR's event alone: removing this line leaves every test green while dropping the by-construction guarantee.
+    // Pinning it would take a fake DAP adapter that withholds `continued`. Kept deliberately; see that test's doc.
+    public void Step(long threadId, StepKind kind)
+    {
+        string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
+        SetState(DebugState.Running, null);   // deliberate + by construction, NOT covered by a live test (see above)
+        try { _dap.Request(cmd, new { threadId }).Wait(5_000); } catch { }   // off the pump, like Suspend/Resume
+    }
+    // The frame's locals + params, flattened from the DAP scopes. netcoredbg already renders `value` as a
+    // display string, so (unlike Mono) NO value formatter is needed. Handles are the DAP variablesReference,
+    // valid ONLY for the current stop — re-resolved from the live suspension each call, never cached.
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
+    {
+        try
+        {
+            // -1 = no map, a map for a DIFFERENT thread, or a bad index → (re-)fetch this thread's stack, then retry.
+            // Never work around a -1: FrameIdFor is all that stands between us and a LIVE id for the WRONG frame,
+            // which netcoredbg serves silently with THAT frame's variables (a dead id, by contrast, just fails).
+            int frameId = FrameIdFor(threadId, frameIndex);
+            if (frameId < 0) { CallStack(threadId); frameId = FrameIdFor(threadId, frameIndex); }
+            if (frameId < 0) return Array.Empty<LocalInfo>();
+
+            var body = _dap.Request("scopes", new { frameId }).Result;
+            var list = new List<LocalInfo>();
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("scopes", out var arr))
+                foreach (var sc in arr.EnumerateArray())
+                {
+                    // Skip a statics/globals scope — Mono's Locals surfaces only this+params+locals, and we match it.
+                    // MEASURED (Task 4, netcoredbg 3.x / net10.0, raw DAP dump): `scopes` returns EXACTLY ONE scope,
+                    //     {"expensive": false, "name": "Locals", "namedVariables": 2, "variablesReference": 1}
+                    // — params AND locals already flattened into it (the fixture's `a` and `x` both land there), with
+                    // no "Arguments"/"Statics"/"Globals" scope at all. So this skip never fires against netcoredbg.
+                    // It identifies statics POSITIVELY, by name (ordinal equality, not Contains), rather than by the
+                    // `expensive` flag: DAP's `expensive` means "costly to fetch", NOT "is statics", so keying off it
+                    // would risk silently dropping the ONLY scope there is and serving an always-empty Variables tree.
+                    string scopeName = sc.TryGetProperty("name", out var sn) ? (sn.GetString() ?? "") : "";
+                    if (scopeName is "Statics" or "Globals" or "Static members") continue;
+
+                    // TryGetInt32, not GetInt32 — the same defence as CallStack's frame-id read: the Number guard
+                    // does NOT prevent a FormatException on 1.5 or a value past Int32, and the outer catch would
+                    // swallow it, silently emptying the WHOLE scope list. 0 = "no variables" → skipped below.
+                    int vr = sc.TryGetProperty("variablesReference", out var vrEl) && vrEl.ValueKind == JsonValueKind.Number
+                        && vrEl.TryGetInt32(out var vrv) ? vrv : 0;
+                    if (vr != 0) list.AddRange(ReadVariables(vr));   // flatten every kept scope, in order
+                }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // Children of the value the handle points at — the handle IS the DAP variablesReference. A stale
+    // reference (used after a resume) makes netcoredbg fault → caught → empty (no throw).
+    // <= 0, not != 0: a DAP variablesReference is always POSITIVE (0 = leaf), but int.TryParse happily
+    // accepts "-5", which would otherwise be sent to netcoredbg as if it were a real handle.
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle)
+    {
+        if (!int.TryParse(handle, out int varRef) || varRef <= 0) return Array.Empty<LocalInfo>();
+        try { return ReadVariables(varRef); }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // DAP variables{variablesReference} → LocalInfo[]. A child's own variablesReference is both its
+    // HasChildren flag (0 = leaf) and its Handle. Runs on the RPC/caller thread, never the pump.
+    // RECONCILED LIVE (Task 4, raw DAP dump): a variable is
+    //     {"evaluateName":"a", "name":"a", "type":"int", "value":"0", "variablesReference":0}
+    // — exactly the four fields read below (`evaluateName` is netcoredbg's expression round-trip; we have no watch
+    // window yet, so we ignore it), with `value` already rendered as a display string (hence no Mono-style formatter)
+    // and `variablesReference:0` marking a leaf.
+    // "Static members" — NOT OBSERVED, a forward-looking inference and NOT a measured fact: it never appeared in the
+    // live DAP dump above, because the fixture's locals are two `int` LEAVES (and `Program` is a static class with no
+    // static fields), so nothing here ever expands. The EXPECTATION is that netcoredbg synthesizes such a node as a
+    // CHILD of an expanded object (never as a scope) — and if it does, we deliberately KEEP it: dnSpy's own
+    // Locals/Watch shows static members, it would arrive already lazy (its own handle, so it costs nothing until the
+    // user expands it), and dropping a node on a display-string match would discard real data the backend handed us
+    // just to look more like Mono, whose omission of statics is a limitation and not a spec. The two backends are
+    // allowed to differ in richness. Verify against a fixture with an expandable object before relying on any of this.
+    private List<LocalInfo> ReadVariables(int variablesReference)
+    {
+        var list = new List<LocalInfo>();
+        var body = _dap.Request("variables", new { variablesReference }).Result;
+        if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("variables", out var arr))
+            foreach (var v in arr.EnumerateArray())
+            {
+                string name = v.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
+                string value = v.TryGetProperty("value", out var val) ? (val.GetString() ?? "") : "";
+                string type = v.TryGetProperty("type", out var t) ? (t.GetString() ?? "") : "";
+                // TryGetInt32 (see Locals): a non-Int32 Number would throw out of the whole variables read,
+                // emptying the ENTIRE list rather than degrading this one child to a leaf.
+                int childRef = v.TryGetProperty("variablesReference", out var cr) && cr.ValueKind == JsonValueKind.Number
+                    && cr.TryGetInt32(out var crv) ? crv : 0;
+                list.Add(new LocalInfo(name, value, type, childRef != 0, childRef.ToString()));
+            }
+        return list;
+    }
 }
