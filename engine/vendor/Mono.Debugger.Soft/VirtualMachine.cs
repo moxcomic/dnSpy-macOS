@@ -202,8 +202,23 @@ namespace Mono.Debugger.Soft
 					threads = new ThreadMirror [threadsIds.Length];
 					fetchingEvent.Set ();
 				});
-				if (WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent }) == 0) {
+				// dnSpy-macOS patch #3: GetThreads does NOT go through SendReceive — it fires an ASYNC reply
+				// callback and blocks here on a ManualResetEvent. Bounding SendReceive alone would therefore leave
+				// this unbounded, and this is the FIRST call on EVERY Mono read (Threads, CallStack, Locals,
+				// ExpandValue, Step and Suspend all begin with vm.GetThreads()) — so an alive-but-silent target
+				// would still hang the caller forever inside the engine's process-wide RPC semaphore.
+				// 0 = infinite = upstream. Same treatment in ThreadMirror.GetFrames.
+				int timeoutMs = vm.conn.ReplyTimeoutMs;
+				int signalled = timeoutMs > 0
+					? WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent }, timeoutMs)
+					: WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent });
+				if (signalled == 0) {
 					throw new VMDisconnectedException ();
+				}
+				if (signalled == WaitHandle.WaitTimeout) {
+					throw new TimeoutException (String.Format (
+						"dnSpy-macOS: timed out after {0} ms waiting for the thread list (the target is alive but not answering).",
+						timeoutMs));
 				}
 				for (int i = 0; i < ids.Length; ++i)
 					threads [i] = GetThread (ids [i]);
@@ -245,6 +260,19 @@ namespace Mono.Debugger.Soft
 		public void SetSocketTimeouts (int send_timeout, int receive_timeout, int keepalive_interval)
 		{
 			conn.SetSocketTimeouts (send_timeout, receive_timeout, keepalive_interval);
+		}
+
+		//
+		// dnSpy-macOS patch #3: bound how long a caller may wait for a command's reply (0 = infinite = the
+		// upstream default). This is NOT SetSocketTimeouts: that one sets socket.ReceiveTimeout on the connection
+		// the RECEIVE THREAD blocks on, and that thread must wait INDEFINITELY — SDB events arrive at arbitrary
+		// intervals, so a socket receive timeout would tear down idle connections and break the event pump.
+		// This bounds only the CALLER's wait for an answer (Connection.SendReceive, VirtualMachine.GetThreads,
+		// ThreadMirror.GetFrames); the receive thread is deliberately left untouched.
+		//
+		public void SetReplyTimeout (int reply_timeout_ms)
+		{
+			conn.ReplyTimeoutMs = reply_timeout_ms;
 		}
 
 		//

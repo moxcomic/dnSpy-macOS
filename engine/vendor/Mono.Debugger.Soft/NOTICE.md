@@ -44,6 +44,30 @@ Vendored for dnSpy-macOS to provide the Mono Soft-Debugger (SDB) client used by
     i.e. the whole call-stack path) with `ThreadPool.QueueUserWorkItem(_ => { try { cb(r); } catch { } })`.
     Same off-thread fire-and-forget semantics via a supported API; same class of fix as the
     `VirtualMachineManager` Begin/EndConnect patch.
+  - **`Connection.cs` / `VirtualMachine.cs` / `ThreadMirror.cs`** (patch #3 — the bounded reply wait) — added
+    `Connection.ReplyTimeoutMs` (**default 0 = infinite = upstream behaviour**, so the patch is inert until a
+    caller opts in via the new `VirtualMachine.SetReplyTimeout (int)`) and bounded the **three** places a caller
+    blocks for an answer:
+    - `Connection.SendReceive` — its `Monitor.Wait (reply_packets_monitor)` is now **deadline**-bounded (not a
+      per-iteration timeout: `ReceivePacket` does `Monitor.PulseAll`, so another packet's reply must not restart
+      the clock) and throws `TimeoutException` on expiry;
+    - `VirtualMachine.GetThreads` and `ThreadMirror.GetFrames` — these do NOT use `SendReceive`; each fires an
+      async reply callback and blocked on an **untimed `WaitHandle.WaitAny`**. Both now use the timed overload
+      and throw `TimeoutException` on `WaitHandle.WaitTimeout`.
+
+    **Why:** a target that is *dead* was already handled (the receive thread sets `disconnected` and
+    `disconnected_check()` throws `VMDisconnectedException`), but one that is *alive and silent* blocked the
+    calling thread forever — and in dnSpy-macOS that thread holds the engine's process-wide RPC semaphore, so the
+    entire engine (assembly tree, decompilation, search) froze with it, not just the debugger.
+
+    **Deliberately NOT changed:** the socket timeouts (`SetSocketTimeouts` / `TransportSetTimeouts`). The receive
+    thread must keep waiting on the socket indefinitely — SDB events arrive at arbitrary intervals — so a socket
+    receive timeout would tear down idle connections and break the event pump. Also untouched: the event-queue
+    waits (`VirtualMachine.GetNextEventSet`, `EventQueueImpl`) and the invoke path's
+    `AsyncWaitHandle.WaitOne()` in `ObjectMirror`, none of which sit on the engine's RPC read path.
+
+    *Accepted minor:* a timed-out command whose reply arrives later leaves one stale entry in `reply_packets`.
+    It is bounded by the `Connection`'s lifetime and negligible in size — not worth a larger patch surface.
 
 No file in the must-keep (attach + callstack) set was excluded or gutted; the escape-hatch trigger
 was not hit. The stable public API contract (`VirtualMachineManager.Connect`, `VirtualMachine`

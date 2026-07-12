@@ -24,8 +24,22 @@ namespace Mono.Debugger.Soft
 
 		public StackFrame[] GetFrames () {
 			FetchFrames (true);
-			if (WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent }) == 0) {
+			// dnSpy-macOS patch #3: like VirtualMachine.GetThreads, this waits on an ASYNC reply callback rather
+			// than on SendReceive, so bounding SendReceive alone would leave the whole call-stack path unbounded.
+			// 0 = infinite = upstream. On timeout `fetching` stays true and `fetchingEvent` stays unset, so a later
+			// GetFrames simply re-waits (no duplicate request, no corrupted state) and succeeds the moment the
+			// reply finally lands — the connection heals itself if the target un-wedges.
+			int timeoutMs = vm.conn.ReplyTimeoutMs;
+			int signalled = timeoutMs > 0
+				? WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent }, timeoutMs)
+				: WaitHandle.WaitAny (new []{ vm.conn.DisconnectedEvent, fetchingEvent });
+			if (signalled == 0) {
 				throw new VMDisconnectedException ();
+			}
+			if (signalled == WaitHandle.WaitTimeout) {
+				throw new TimeoutException (String.Format (
+					"dnSpy-macOS: timed out after {0} ms waiting for the frames of thread {1} (the target is alive but not answering).",
+					timeoutMs, id));
 			}
 			return frames;
 		}
