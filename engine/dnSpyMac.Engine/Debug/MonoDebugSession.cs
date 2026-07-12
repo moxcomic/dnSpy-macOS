@@ -21,6 +21,24 @@ public sealed class MonoDebugSession : IDebugSession
     // pump can disable it exactly once when it fires; else it would re-trigger on every subsequent line.
     private StepEventRequest? _stepRequest;
     private readonly object _gate = new();
+    // The bound Attach applies to EVERY SDB reply wait on this session (see Attach). One field, set once here,
+    // read once there — there is no other place in this class that decides how long a wire read may take.
+    private readonly int _replyTimeoutMs;
+
+    public MonoDebugSession() : this(10_000) { }
+
+    /// Test seam (MonoTimeoutTests): shorten the reply bound so the wedged-target tests run in milliseconds rather
+    /// than seconds — a pump test at the production 10 s would idle ~12 s. Production always uses the parameterless
+    /// constructor's default (DebugService.DefaultFactory).
+    public MonoDebugSession(int replyTimeoutMs)
+    {
+        // REJECT a non-positive bound, never clamp it. 0 means INFINITE to the vendored library (its documented
+        // "0 = infinite = upstream"), so a 0 slipped through this seam would silently restore the unbounded reply
+        // wait this class was hardened against — the whole-engine freeze — while reading like "a shorter timeout".
+        // Negative is refused for the same reason. Same rule, same reasoning, as CoreClrDebugSession's test seam.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(replyTimeoutMs);
+        _replyTimeoutMs = replyTimeoutMs;
+    }
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
@@ -45,7 +63,7 @@ public sealed class MonoDebugSession : IDebugSession
         // ExpandValue already `catch → return empty` and DebugService wraps Pause/Resume/Step, so the resulting
         // TimeoutException degrades exactly like CoreCLR's bounded reads do. Best-effort like the request below:
         // an SDB build that rejects it must not fail the attach.
-        try { _vm.SetReplyTimeout(10_000); } catch { }
+        try { _vm.SetReplyTimeout(_replyTimeoutMs); } catch { }   // 10 s in production; the ctor seam shortens it for tests
         // Enable TypeLoad events so the pump can fire TypeLoaded and let pending breakpoints bind as their
         // declaring types load. Best-effort: a runtime that rejects the request must not fail the attach.
         try { _vm.CreateTypeLoadRequest().Enable(); } catch { }
@@ -112,6 +130,10 @@ public sealed class MonoDebugSession : IDebugSession
     //
     // VMDisconnectedException is deliberately re-thrown: it means the target is genuinely DEAD, and the pump's outer
     // handler must keep its existing meaning (SetState(Disconnected) → stop the pump).
+    //
+    // PINNED BY A TEST — MonoTimeoutTests.A_wedged_connection_does_not_kill_the_event_pump wedges a real SDB connection
+    // in one direction and asserts the pump survives the resulting TimeoutException. Both ways of losing this guard go
+    // red there, including the tempting `SafeThreadId(e.Thread)` "simplification" the parameter note above forbids.
     private static long? SafeThreadId(Mono.Debugger.Soft.Event e)
     {
         try { return e.Thread?.ThreadId; }
