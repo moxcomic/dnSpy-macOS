@@ -84,31 +84,43 @@ public sealed class CoreClrDebugSession : IDebugSession
         _requestTimeoutMs = requestTimeoutMs;
     }
 
+    // THE ONE PLACE THIS CLASS EVER WAITS ON A DAP RESPONSE. Every bounded wait — the three handshake steps in Launch,
+    // TryRequest's four reads, and Suspend/Resume/Step — goes through here; do not hand-roll another `.Wait(ms)`.
+    //
+    // NEVER go unbounded. These waits run inside RpcApi.Guarded's process-wide SemaphoreSlim(1,1) (RpcApi.cs:15,28-32),
+    // which serializes EVERY engine RPC — tree, decompile, search, analyze, inspect, resources. An alive-but-unresponsive
+    // netcoredbg would hold that gate forever and freeze the ENTIRE engine, not just debugging.
+    //
+    // Wait for the bound, then ABANDON. Observing the abandoned task's eventual fault is NOT OPTIONAL: the task stays in
+    // DapClient._pending, and FailAllPending() faults it at teardown — with nobody left awaiting, that lands as an
+    // UNOBSERVED task exception. Benign by default (nothing here sets ThrowUnobservedTaskExceptions), but it is garbage
+    // the old unbounded `.Result` never made, so observe-and-drop it. Costs no wait: the continuation runs later, on
+    // whoever faults the task, never on this thread.
+    //
+    // Returns TRUE only when the task COMPLETED inside the bound. A task that completed FAULTED — the normal shape of a
+    // DEAD adapter, where DapClient faults the request the moment it cannot be sent or answered — makes Wait ITSELF
+    // throw the AggregateException out of here, straight into the caller's catch, which degrades to empty. That is the
+    // fast path, not an error path: it is what keeps a crashed netcoredbg from costing a full bound per click.
+    private static bool WaitBounded(Task t, int ms)
+    {
+        if (t.Wait(ms)) return true;
+        t.ContinueWith(static x => { _ = x.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        return false;
+    }
+
     // Await a DAP response with a BOUND; false on timeout, and the caller degrades to an empty result.
-    // NEVER go unbounded here. These reads run inside RpcApi.Guarded's process-wide SemaphoreSlim(1,1)
-    // (RpcApi.cs:15,28-32), which serializes EVERY engine RPC — tree, decompile, search, analyze, inspect,
-    // resources. An alive-but-unresponsive netcoredbg would hold that gate forever and freeze the ENTIRE engine,
-    // not just debugging. (A DEAD adapter is already safe: DapClient.ReadPump's `finally { FailAllPending(); }`
-    // faults every pending request. The wedged-but-alive case is what nothing else catches.)
-    // On timeout, return WITHOUT touching t.Result — reading it would block again, unbounded, defeating the point.
+    // On timeout, return WITHOUT touching t.Result — reading it would block again, UNBOUNDED, defeating the entire
+    // point of the bound. (See WaitBounded for why the wait is bounded at all.)
     // This bounds the READ only. The matching WRITE hazard — a deaf adapter blocking the send itself, BEFORE we ever
     // get here — is DapClient's job (see its Send: the frame is queued, never written on this thread).
     private bool TryRequest(string command, object? args, out JsonElement body)
     {
         body = default;
         var t = _dap.Request(command, args);
-        if (!t.Wait(_requestTimeoutMs))
-        {
-            // Abandoned, but still in DapClient._pending — Dispose's FailAllPending() will eventually fault it with
-            // nobody awaiting, i.e. an UNOBSERVED task exception. Benign here (nothing sets ThrowUnobservedTaskExceptions)
-            // but it is new garbage the old unbounded `.Result` never made, so observe-and-drop it. Costs no wait: the
-            // continuation runs later, on whoever faults the task, and never on this thread.
-            t.ContinueWith(static x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted);
-            return false;                               // wedged → degrade to empty AND release the gate
-        }
-        // Wait(int) returned TRUE, so the task is COMPLETE — and if it completed FAULTED, Wait ITSELF already threw the
-        // AggregateException on the line above (→ the caller's catch → empty), so this line is only ever reached on
-        // RanToCompletion. t.Result can therefore neither block nor throw here; it just reads the settled value.
+        if (!WaitBounded(t, _requestTimeoutMs)) return false;   // wedged → degrade to empty AND release the gate
+        // WaitBounded returned TRUE, so the task is COMPLETE — and if it completed FAULTED, its Wait ITSELF already threw
+        // the AggregateException (→ the caller's catch → empty), so this line is only ever reached on RanToCompletion.
+        // t.Result can therefore neither block nor throw here; it just reads the settled value.
         body = t.Result;
         return true;
     }
@@ -140,12 +152,12 @@ public sealed class CoreClrDebugSession : IDebugSession
         _dap.OnEvent += OnDapEvent;                      // subscribe BEFORE launching so no event is missed
         _dap.Start();
         SetState(DebugState.Connecting, null);
-        if (!_dap.Request("initialize", new { clientID = "dnspy", adapterID = "coreclr", linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path" }).Wait(_handshakeTimeoutMs))
+        if (!WaitBounded(_dap.Request("initialize", new { clientID = "dnspy", adapterID = "coreclr", linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path" }), _handshakeTimeoutMs))
             throw new Exception("netcoredbg: initialize timed out");
-        if (!_dap.Request("launch", new { program, stopAtEntry = true }).Wait(_handshakeTimeoutMs))
+        if (!WaitBounded(_dap.Request("launch", new { program, stopAtEntry = true }), _handshakeTimeoutMs))
             throw new Exception("netcoredbg: launch timed out");
         if (!Spin(() => _initialized, 100)) throw new Exception("netcoredbg: no 'initialized' event");
-        if (!_dap.Request("configurationDone").Wait(_handshakeTimeoutMs))
+        if (!WaitBounded(_dap.Request("configurationDone"), _handshakeTimeoutMs))
             throw new Exception("netcoredbg: configurationDone timed out");
     }
 
@@ -301,12 +313,12 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     public void Suspend()
     {
-        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("pause", new { threadId = tid }).Wait(_requestTimeoutMs); } catch { }
+        try { long tid; lock (_gate) tid = _stoppedThreadId; WaitBounded(_dap.Request("pause", new { threadId = tid }), _requestTimeoutMs); } catch { }
     }
 
     public void Resume()
     {
-        try { long tid; lock (_gate) tid = _stoppedThreadId; _dap.Request("continue", new { threadId = tid }).Wait(_requestTimeoutMs); } catch { }
+        try { long tid; lock (_gate) tid = _stoppedThreadId; WaitBounded(_dap.Request("continue", new { threadId = tid }), _requestTimeoutMs); } catch { }
     }
 
     public void Detach() => Dispose();
@@ -340,6 +352,8 @@ public sealed class CoreClrDebugSession : IDebugSession
     // Re-send the whole set. Process the response OFF the caller's stack (a continuation) so BreakpointChanged
     // never fires synchronously inside BreakpointService's lock (avoids reentrancy). DapClient completes the
     // Request on the threadpool (RunContinuationsAsynchronously), so the continuation is off the DAP pump too.
+    // This is the one wait-free DAP call in the class — it never blocks the caller, so it does NOT go through
+    // WaitBounded; but it owes the same debt, and the `else` below is how it pays it (see there).
     private void SendFunctionBreakpoints()
     {
         FuncBp[] snapshot;
@@ -348,6 +362,11 @@ public sealed class CoreClrDebugSession : IDebugSession
         _dap.Request("setFunctionBreakpoints", args).ContinueWith(t =>
         {
             if (t.Status == TaskStatus.RanToCompletion) ApplyBreakpointResponse(t.Result, snapshot);
+            // OBSERVE the fault, exactly as WaitBounded does for the blocking calls: a dead or wedged adapter makes
+            // DapClient fault this request (Send refused it, or FailAllPending got it at teardown), and a faulted task
+            // whose Exception nobody ever reads is an UNOBSERVED task exception. Benign by default — but this is the
+            // ONLY DAP call here with no awaiter at all, so if we don't read it, nothing ever will.
+            else _ = t.Exception;
         });
     }
 
@@ -428,7 +447,7 @@ public sealed class CoreClrDebugSession : IDebugSession
     {
         string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
         SetState(DebugState.Running, null);   // deliberate + by construction, NOT covered by a live test (see above)
-        try { _dap.Request(cmd, new { threadId }).Wait(_requestTimeoutMs); } catch { }   // off the pump, like Suspend/Resume
+        try { WaitBounded(_dap.Request(cmd, new { threadId }), _requestTimeoutMs); } catch { }   // off the pump, like Suspend/Resume
     }
     // The frame's locals + params, flattened from the DAP scopes. netcoredbg already renders `value` as a
     // display string, so (unlike Mono) NO value formatter is needed. Handles are the DAP variablesReference,
