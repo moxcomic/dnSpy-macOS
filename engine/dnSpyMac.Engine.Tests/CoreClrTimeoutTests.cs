@@ -12,9 +12,12 @@ namespace DnSpyMac.Engine.Tests;
 ///     response with an UNBOUNDED `.Result`. Fixed by CoreClrDebugSession's bounded WaitBounded.
 ///   • ALIVE AND DEAF (`exec sleep 3600` — never reads stdin at all). The pipe buffer fills and the WRITE blocks
 ///     forever, before any response is ever awaited. Fixed by DapClient's dap-write-pump.
-///   • CRASHED (`exec true` — already gone). The write pump takes an EPIPE and dies; if it dies WITHOUT closing the
-///     outbox and failing the pending requests, every later request enqueues into a queue that has no consumer and
-///     no awaiter can ever be completed. Fixed by WritePump's `finally { CompleteAdding(); FailAllPending(); }`.
+///   • CRASHED, LEAVING A CHILD THAT STILL HOLDS OUR PIPES (`sleep 3600 & exec true`) — what a real netcoredbg
+///     leaves behind, because it spawns the debuggee without CLOEXEC on its own stdio. The adapter is GONE, yet
+///     there is no EOF and no EPIPE, so BOTH PUMPS ARE BLIND TO THE CRASH and every request waits out its full
+///     bound. Fixed by DapClient.Start's `Exited` hook — the process itself is the only reliable death signal.
+///     (A CHILDLESS corpse — a bare `exec true` — closes both pipe ends at once and so CANNOT catch this; it was
+///     the previous shape of that fact, and it stayed green while production burned the full bound on every read.)
 ///
 /// All three run inside RpcApi.Guarded's process-wide SemaphoreSlim(1,1), so ANY of them froze the WHOLE engine
 /// (assembly tree, decompile, search, analyze) and not just debugging.
@@ -188,42 +191,61 @@ public class CoreClrTimeoutTests
         }
     }
 
-    /// The CRASHED adapter — the case neither fake above can reach, and the one the write pump itself BROKE.
+    /// The CRASHED adapter — the case neither fake above can reach, and the everyday one: netcoredbg dies while the
+    /// target is paused, so — being dead — it sends no `exited`/`terminated` event, SetState(Exited) never fires, and
+    /// the app happily stays `.paused` with a live session. Every subsequent click (a stack frame → `debug/locals`,
+    /// the threads list, a step) issues a DAP request into a corpse, and every one of them must fail INSTANTLY.
     ///
-    /// `cat` and `sleep` both stay ALIVE, so DapClient's write pump never dies and its teardown never runs. A
-    /// netcoredbg that CRASHES (segfault, OOM-kill) is a different animal, and it is the everyday one: it dies while
-    /// the target is paused, so — being dead — it sends no `exited`/`terminated` event, SetState(Exited) never fires,
-    /// and the app happily stays `.paused` with a live session. Every subsequent click (a stack frame → `debug/locals`,
-    /// the threads list, a step) issues a DAP request into a corpse.
+    /// THE FAKE MUST LEAVE A CHILD BEHIND, AND THAT IS THE WHOLE POINT OF IT — do not "simplify" it back to a bare
+    /// `exec true`. A childless corpse closes BOTH pipe ends the instant it dies, so the write pump takes an EPIPE and
+    /// tears down, and the bug HIDES: the fact goes green while production stays broken. A REAL crashed netcoredbg
+    /// NEVER looks like that, because it spawns the debuggee WITHOUT CLOEXEC on its own stdio — the debuggee therefore
+    /// holds DUPS OF BOTH OUR PIPES (MEASURED with lsof: its fd13/fd14 are the same pipe devices as netcoredbg's
+    /// fd0/fd1) and keeps them open after netcoredbg is gone. So there is NO EOF (the read pump parks in read(2)
+    /// forever) and NO EPIPE (the write pump never dies, never CompleteAdding()s, and Send goes on returning true).
+    /// Both pumps are blind to the crash, and the ONLY thing that can still see it is the PROCESS itself — hence
+    /// DapClient.Start's `Exited` hook, which this fact is the guard for. Remove that hook and the reads below burn
+    /// the full bound apiece (VERIFIED: 8004 ms, all sixteen at the 500 ms bound) exactly as a real crash does
+    /// (MEASURED against a real netcoredbg, kill -9 at the entry stop, 2 s bound: 8/8 reads at the full bound,
+    /// 16024 ms → 1 ms once hooked).
     ///
-    /// Those requests must fail INSTANTLY. When the write pump dies on its EPIPE it is the outbox's only consumer, so
-    /// a pump that exits without CompleteAdding() leaves a queue that nothing will ever drain, and one that exits
-    /// without FailAllPending() leaves awaiters nothing will ever complete (the read pump has long since spent its own
-    /// one-and-only FailAllPending() at EOF). Requests then sit there until the caller's bound expires — MEASURED at
-    /// 8 reads out of 8 costing the FULL requestTimeoutMs — with RpcApi.Guarded's process-wide semaphore held for
-    /// every one of them, so the assembly tree, decompile and search freeze for 5 s per click, over and over. That is
-    /// STRICTLY WORSE than doing the write on the caller's thread, where the dead pipe at least threw EPIPE at once.
+    /// Requests left pending against that corpse sit there until the caller's bound expires, with RpcApi.Guarded's
+    /// process-wide semaphore held for every one of them — so the assembly tree, decompile and search freeze for 5 s
+    /// per click, over and over.
     ///
-    /// The ceiling here is the whole assertion, and it is deliberately below ONE bound: eight reads together must cost
-    /// less than a single requestTimeoutMs. There is no floor — unlike the two facts above, waiting is the BUG here.
+    /// The ceiling here is the whole assertion, and it is deliberately below ONE bound: sixteen reads together must
+    /// cost less than a single requestTimeoutMs. There is no floor — unlike the two facts above, waiting is the BUG.
     [Fact]
     public void Reads_fail_fast_on_a_crashed_adapter_instead_of_waiting_out_the_bound()
     {
-        string script = FakeAdapter("#!/bin/sh\nexec true\n");   // exits immediately — the adapter is already a corpse
+        // A corpse WITH A CHILD THAT HOLDS **BOTH** OUR PIPES — what a crashed netcoredbg actually leaves behind.
+        // `exec true` alone is a CHILDLESS corpse: both pipe ends close, EPIPE fires, and the bug hides (see the doc).
+        //
+        // `<&0` IS LOAD-BEARING — DO NOT DROP IT, AND DO NOT "SIMPLIFY" THIS TO A PLAIN `sleep 3600 &`. POSIX has a
+        // trap here: the stdin of an asynchronous list in a NON-INTERACTIVE shell is assigned to /dev/null before any
+        // explicit redirection. So a bare `sleep 3600 &` inherits our stdout but NOT our stdin (VERIFIED with lsof:
+        // the child's fd0 is /dev/null, fd1 is our pipe) — the read end of our stdin pipe then dies with the shell,
+        // the write pump takes its EPIPE after all, and the fact goes GREEN AGAINST THE BROKEN CODE. That is the very
+        // trap this fact exists to escape. The explicit `<&0` overrides the /dev/null assignment, so the child holds
+        // BOTH pipes (VERIFIED with lsof: fd0 and fd1 are both pipes) — exactly like netcoredbg's debuggee, which
+        // inherits both because netcoredbg sets no CLOEXEC on its stdio. Now there is no EOF and no EPIPE, and only
+        // the `Exited` hook can see the death. The child records its pid next to the script so the `finally` can reap
+        // it — it is a deliberate orphan.
+        string script = FakeAdapter("#!/bin/sh\nsleep 3600 <&0 &\necho $! > \"$0.pid\"\nexec true\n");
 
         var s = new CoreClrDebugSession(script, handshakeTimeoutMs: 2_000, requestTimeoutMs: 500);
         try
         {
-            // ThrowsAny, not Throws: the handshake dies either as a FAULT (AggregateException — the adapter was already
-            // gone when initialize was sent, the usual case) or as a TIMEOUT (Exception) if the spawn lost that race.
-            // Which one it is does not matter here; that the session is now pointed at a corpse is the whole setup.
+            // ThrowsAny, not Throws: the handshake dies either as a FAULT (AggregateException — the `Exited` hook
+            // faulted the in-flight `initialize` the moment the corpse was reaped, the usual case) or as a TIMEOUT
+            // (Exception) if the spawn lost that race. Which one it is does not matter here; that the session is now
+            // pointed at a corpse — one whose pipes are still held OPEN by its child — is the whole setup.
             Assert.ThrowsAny<Exception>(() => s.Launch("/no/such/program.dll"));
 
-            // One UNTIMED warm-up read, and it is what makes this fact deterministic rather than a sleep-and-hope: this
-            // is the call whose write to the dead pipe guarantees the write pump has taken its EPIPE and run its
-            // teardown. It cannot return until FailAllPending() faults it, and FailAllPending() runs AFTER
-            // CompleteAdding() — so once it is back, the outbox is provably closed. (If the pump had already died on
-            // the handshake's frame — the common case — this read fails fast too, and the guarantee holds a fortiori.)
+            // One UNTIMED warm-up read. The `Exited` callback lands on a threadpool thread microseconds after the
+            // corpse is reaped, and Launch above has just spent its whole 2 s handshake bound waiting for a response
+            // that could never come — so the teardown has long since run by the time we get here. This read absorbs
+            // any residual raciness rather than letting it land on the stopwatch below.
             s.Threads();
 
             var reads = Task.Run(() =>
@@ -239,22 +261,46 @@ public class CoreClrTimeoutTests
             });
             // The worker bound is the anti-hang guard only (see the class doc); the ceiling below is the real claim.
             Assert.True(reads.Wait(30_000), "the reads never came back against a CRASHED adapter — nothing can ever "
-                + "complete them: the write pump is gone and neither pump failed the pending requests on its way out");
+                + "complete them: the adapter is dead and neither pump can see it (its child holds our pipes open)");
             long ms = reads.Result;
 
-            // 16 requests against a corpse, and the bound is 500 ms EACH. If the write pump died without closing the
-            // outbox and failing the pending requests, this is 8 s; it is a few ms when Send reports the closed outbox
-            // and Request faults the caller on the spot. Anything at or above a single bound means a request waited.
+            // 16 requests against a corpse, and the bound is 500 ms EACH. If nothing closed the outbox and failed the
+            // pending requests, this is 8 s (VERIFIED at 8004 ms with the `Exited` hook removed); it is a few ms when
+            // the hook fires, Send reports the closed outbox and Request faults the caller on the spot. Anything at or
+            // above a single bound means a request waited on a response that could never come.
             Assert.True(ms < 250,
                 $"16 reads against a crashed adapter took {ms} ms — with a 500 ms bound that means requests are WAITING "
-                + "on responses that can never come. The write pump must CompleteAdding() + FailAllPending() when it "
-                + "dies, and Send must report the closed outbox so Request can fault immediately.");
+                + "on responses that can never come. A crashed netcoredbg's CHILD holds both our pipes open, so neither "
+                + "pump ever sees EOF or EPIPE: DapClient.Start must hook the process's own `Exited` to learn it died.");
         }
         finally
         {
             DisposeBounded(s);
+            KillOrphan(script);
             try { File.Delete(script); } catch { }
         }
+    }
+
+    // Reap the `sleep` the crashed-adapter fake deliberately orphans. That child is the entire point of the fake (it
+    // is what holds our pipes open, exactly as a crashed netcoredbg's debuggee does), but it OUTLIVES the shell that
+    // spawned it — re-parented to launchd — so Process.Kill(entireProcessTree) on the corpse cannot reach it, and a
+    // test that leaves 3600-second sleeps behind on every run is not one to ship. The script writes its child's pid to
+    // "<script>.pid"; kill exactly THAT pid, never `pkill -f 'sleep 3600'` — which would also shoot the deaf fact's
+    // adapter and any unrelated sleep on the developer's machine.
+    private static void KillOrphan(string script)
+    {
+        string pidFile = script + ".pid";
+        try
+        {
+            // Written microseconds after the spawn, and the body above has burned seconds since — but poll rather than
+            // assume, so a slow machine reaps the orphan instead of leaking it.
+            for (int i = 0; i < 40 && !File.Exists(pidFile); i++) Thread.Sleep(25);
+            if (int.TryParse(File.ReadAllText(pidFile).Trim(), out int pid))
+                using (var orphan = Process.GetProcessById(pid))   // throws if it is already gone — fine, nothing to do
+                    orphan.Kill();
+        }
+        catch { }
+        finally { try { File.Delete(pidFile); } catch { } }
     }
 
     // Tear the session down on a WORKER, bounded — never on the test thread, unbounded. Dispose blocks (it queues a

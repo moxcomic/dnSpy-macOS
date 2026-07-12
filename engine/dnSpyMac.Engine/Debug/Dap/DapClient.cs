@@ -60,6 +60,33 @@ public sealed class DapClient : IDisposable
         _proc = Process.Start(psi)!;
         _proc.ErrorDataReceived += (_, __) => { };   // drain stderr
         _proc.BeginErrorReadLine();
+        // THE ONLY RELIABLE DEATH SIGNAL. This is NOT redundant with the pumps' EOF/EPIPE teardown — do not delete it
+        // as a belt on top of a brace. netcoredbg spawns the DEBUGGEE without CLOEXEC on its own stdio, so the debuggee
+        // inherits DUPS OF BOTH OUR PIPES (MEASURED with lsof against a real session: the debuggee's fd13/fd14 are the
+        // very same pipe devices as netcoredbg's fd0/fd1). A netcoredbg that segfaults / is OOM-killed / is `kill -9`'d
+        // therefore closes NEITHER end, because its child still holds them both:
+        //   • our stdout pipe keeps a WRITER → the read pump never sees EOF; it parks in read(2) forever;
+        //   • our stdin pipe keeps a READER → the write pump never takes EPIPE; it never dies, so it never runs its
+        //     finally, never CompleteAdding()s, and Send keeps returning true for frames nobody will ever answer.
+        // The crash is thus INVISIBLE to both pumps and every later request waits out its full bound while holding
+        // RpcApi.Guarded's process-wide semaphore — freezing tree/decompile/search too, at 5 s per click. MEASURED
+        // against a REAL netcoredbg (launch the fixture, stop at entry, kill -9 the adapter, then read; 2 s bound):
+        // 8/8 reads at the FULL bound, 16024 ms — and 1 ms with this hook. The pumps' own teardowns still earn their
+        // keep; they cover the mirror-image case, where the PROCESS is alive but the pump is not (see ReadPump).
+        //
+        // SUBSCRIBE BEFORE ENABLING — THE ORDER IS LOAD-BEARING, DO NOT SWAP THESE TWO LINES. Nothing watches for exit
+        // until EnableRaisingEvents is set, so this order can miss nothing. The reverse CAN: against an adapter that is
+        // ALREADY A CORPSE (the everyday crash — it died before we even got here), enabling first lets .NET raise
+        // Exited on a threadpool thread immediately, with no subscriber attached yet; the raise LATCHES internally and
+        // never repeats, so a handler added a microsecond later NEVER RUNS and the death goes undetected after all.
+        // MEASURED, 5/5 trials against an already-exited process: enable-then-subscribe fired=False, this order=True.
+        //
+        // IDEMPOTENT + RACE-SAFE BY CONSTRUCTION, which it has to be: this runs on a threadpool thread and can
+        // interleave with either pump's teardown and with Dispose. CompleteAdding() is documented safe to race and is
+        // idempotent; FailAllPending() is TryRemove + TrySetException, so the loser of any race simply no-ops. It also
+        // faults requests already IN FLIGHT, not just future ones — a crash mid-request fails that caller at once.
+        _proc.Exited += (_, __) => { _outbox.CompleteAdding(); FailAllPending(); };
+        _proc.EnableRaisingEvents = true;
         _pump = new Thread(ReadPump) { IsBackground = true, Name = "dap-read-pump" };
         _pump.Start();
         _writePump = new Thread(WritePump) { IsBackground = true, Name = "dap-write-pump" };
@@ -168,7 +195,20 @@ public sealed class DapClient : IDisposable
             }
         }
         catch { /* pump exits on teardown */ }
-        finally { FailAllPending(); }                     // no awaiter may hang once the pump can't deliver
+        // SYMMETRIC WITH WritePump's finally, and BOTH HALVES ARE LOAD-BEARING HERE TOO — same rule, stated there:
+        // ONCE WE CAN NO LONGER DELIVER, NO AWAITER MAY BE LEFT HANGING. FailAllPending() alone only half-obeys it: it
+        // fails what is pending AT THIS INSTANT, while every LATER request still enqueues into an outbox whose replies
+        // can never come (this thread was their only reader) and then waits out its full bound, process-wide semaphore
+        // held. CompleteAdding() is what makes those fail fast — Send reports the closed outbox and Request faults on
+        // the spot. ORDER MATTERS: close FIRST, then fail. The reverse leaves a window in which a request registers its
+        // TCS, sends into a still-open outbox, and is then stranded by a CompleteAdding it never saw.
+        // NOT SUBSUMED BY Start's Exited hook: there the process is dead; here it can be perfectly ALIVE. One
+        // unparseable frame is enough — a `stopped` whose threadId is a STRING makes CoreClrDebugSession.OnDapEvent's
+        // unguarded t.GetInt64() throw, so Dispatch throws and THIS pump dies while netcoredbg goes on happily reading
+        // its stdin: nothing EOFs, nothing EPIPEs, nothing exits, and the Exited hook never fires.
+        // MEASURED against a live adapter emitting exactly that frame (500 ms bound): 10 reads = 5045 ms, ALL TEN at
+        // the full bound — and 2 ms once this CompleteAdding() is here.
+        finally { _outbox.CompleteAdding(); FailAllPending(); }
     }
 
     // Fault every outstanding request so no awaiter hangs once responses can no longer arrive.
@@ -229,9 +269,17 @@ public sealed class DapClient : IDisposable
     public void Dispose()
     {
         // Queue the disconnect (never blocks), close the outbox, and give the write pump a SHORT window to flush it.
-        // A HEALTHY adapter still receives its disconnect. A wedged one — pipe already full — simply loses it, and is
-        // killed a line later regardless; that Kill is also what unblocks the pump's parked write (the pipe's read end
-        // dies → EPIPE → the catch in WritePump → the thread exits). Dispose must NEVER hang, so the join is bounded.
+        // A HEALTHY adapter still receives its disconnect (VERIFIED by recording the bytes that reach a live adapter's
+        // stdin: seq 3, command "disconnect", arrives before the Kill below). A wedged one — pipe already full —
+        // simply loses it, and is killed a line later regardless; that Kill is also what unblocks the pump's parked
+        // write (the pipe's read end dies → EPIPE → the catch in WritePump → the thread exits). Dispose must NEVER
+        // hang, so the join is bounded.
+        //
+        // A DEAD adapter no longer gets one QUEUED AT ALL, and that is deliberate: whoever tore down first (either
+        // pump's finally, or the Exited hook) has already closed the outbox, so this Send returns false and the frame
+        // is dropped on the floor. Nothing is lost — an adapter that is gone, or whose stdout has closed, can never
+        // acknowledge a disconnect anyway, and it is killed on the next line. Do not "fix" this by re-opening the
+        // outbox: the closed outbox IS the fast-fail that keeps a crashed adapter from costing a full bound per click.
         //
         // Both calls below are RACE-SAFE against a concurrent Send/Request on another RPC thread, and neither throws at
         // it: Send answers a closed outbox with `false` (→ Request faults that request on the spot), and CompleteAdding
