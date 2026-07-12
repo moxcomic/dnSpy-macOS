@@ -17,9 +17,15 @@ public sealed class CoreClrDebugSession : IDebugSession
     private volatile bool _initialized;
     private readonly Dictionary<string, string> _moduleNames = new();   // DAP moduleId → assembly simple name (guarded by _gate)
 
-    // DAP stackFrame ids by OUR frame index, captured at stackTrace time and WHOLLY REPLACED on each call —
-    // DAP frame ids are valid only for the current stop. `scopes` needs the DAP id, not our index. (guarded by _gate)
+    // DAP stackFrame ids by OUR frame index, captured at stackTrace time. `scopes` needs the DAP id, not our index.
+    // INVARIANT — the map is valid ONLY while Paused, and ONLY for the ONE thread it was captured from:
+    //   • the ids belong to that thread's CURRENT stop, and netcoredbg RECYCLES them across stops;
+    //   • so they are WHOLLY REPLACED on each successful stackTrace, and CLEARED whenever we leave Paused
+    //     (SetState — the single choke point: resume/step/exit/disconnect) or a stackTrace fails.
+    // Net effect: FrameIdFor yields a LIVE id or -1 (unknown) — never a plausible-but-wrong id, which `scopes`
+    // would happily accept and answer with ANOTHER frame's variables. (both fields guarded by _gate)
     private readonly List<int> _frameIds = new();
+    private long _frameIdsThread = -1;   // which thread _frameIds was captured from (-1 = none)
 
     // The active function-breakpoint set (guarded by _gate). The FuncBp instance IS the opaque handle
     // (reference identity), so BreakpointChanged/ClearBreakpoint match by reference.
@@ -35,8 +41,14 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     private void SetState(DebugState s, long? tid)
     {
-        lock (_gate) { if (State == s) return; State = s; }
-        StateChanged?.Invoke(s, tid);
+        lock (_gate)
+        {
+            if (State == s) return;
+            State = s;
+            // Frame ids live only while paused: DAP recycles them per stop, so drop them the moment we run.
+            if (s != DebugState.Paused) { _frameIds.Clear(); _frameIdsThread = -1; }
+        }
+        StateChanged?.Invoke(s, tid);   // OUTSIDE the lock
     }
 
     private static bool Spin(Func<bool> cond, int iters)
@@ -139,21 +151,31 @@ public sealed class CoreClrDebugSession : IDebugSession
                 foreach (var f in arr.EnumerateArray())
                 {
                     string method = f.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "?") : "?";
+                    // -1 (not an exception) on a non-Int32 id: GetInt32() would throw on 1.5 or 2^40, and the outer
+                    // catch would swallow it — degrading the ENTIRE call stack to empty. The ValueKind guard is load-
+                    // bearing: TryGetInt32 itself throws InvalidOperationException when ValueKind isn't Number.
                     ids.Add(f.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number
-                        ? idEl.GetInt32() : -1);
+                        && idEl.TryGetInt32(out var fid) ? fid : -1);
                     raw.Add(new RawFrame(i++, method, ResolveAsm(f), 0, -1));
                 }
             }
-            lock (_gate) { _frameIds.Clear(); _frameIds.AddRange(ids); }   // replace: the ids die with this stop
+            // Replace + record the owner: the ids die with this stop, and belong to THIS thread only.
+            lock (_gate) { _frameIds.Clear(); _frameIds.AddRange(ids); _frameIdsThread = threadId; }
             return raw;
         }
-        catch { return Array.Empty<RawFrame>(); }
+        // On failure the map would be STALE (ids from an earlier stop) — clear it rather than leave a live-looking lie.
+        catch { lock (_gate) { _frameIds.Clear(); _frameIdsThread = -1; } return Array.Empty<RawFrame>(); }
     }
 
-    // The DAP stackFrame id for our frame index (from the last stackTrace), or -1 if we have no map for it.
-    private int FrameIdFor(int frameIndex)
+    // The DAP stackFrame id for (thread, frame index) from the last stackTrace, or -1 if unknown — no map,
+    // a map belonging to a DIFFERENT thread, or an out-of-range index. Callers MUST treat -1 as "re-fetch the
+    // stack", never as a usable id: DAP recycles frame ids per stop, so a stale one would silently address
+    // another frame.
+    private int FrameIdFor(long threadId, int frameIndex)
     {
-        lock (_gate) return frameIndex >= 0 && frameIndex < _frameIds.Count ? _frameIds[frameIndex] : -1;
+        lock (_gate)
+            return _frameIdsThread == threadId && frameIndex >= 0 && frameIndex < _frameIds.Count
+                ? _frameIds[frameIndex] : -1;
     }
 
     // The frame's assembly simple name via the module-event table; "" if unmapped.
