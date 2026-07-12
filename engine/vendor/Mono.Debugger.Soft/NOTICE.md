@@ -50,7 +50,10 @@ Vendored for dnSpy-macOS to provide the Mono Soft-Debugger (SDB) client used by
     blocks for an answer:
     - `Connection.SendReceive` — its `Monitor.Wait (reply_packets_monitor)` is now **deadline**-bounded (not a
       per-iteration timeout: `ReceivePacket` does `Monitor.PulseAll`, so another packet's reply must not restart
-      the clock) and throws `TimeoutException` on expiry;
+      the clock) and throws `TimeoutException` on expiry. **Only the deadline decides**: the timed `Monitor.Wait`'s
+      return value is deliberately ignored, because `false` means merely "re-acquired the lock after the timeout",
+      not "no reply arrived" — `ReceivePacket` publishes the reply *under this same monitor*, so acting on that
+      `false` would discard an answer that had in fact already landed. See the comment at the wait;
     - `VirtualMachine.GetThreads` and `ThreadMirror.GetFrames` — these do NOT use `SendReceive`; each fires an
       async reply callback and blocked on an **untimed `WaitHandle.WaitAny`**. Both now use the timed overload
       and throw `TimeoutException` on `WaitHandle.WaitTimeout`.
@@ -66,8 +69,30 @@ Vendored for dnSpy-macOS to provide the Mono Soft-Debugger (SDB) client used by
     waits (`VirtualMachine.GetNextEventSet`, `EventQueueImpl`) and the invoke path's
     `AsyncWaitHandle.WaitOne()` in `ObjectMirror`, none of which sit on the engine's RPC read path.
 
-    *Accepted minor:* a timed-out command whose reply arrives later leaves one stale entry in `reply_packets`.
-    It is bounded by the `Connection`'s lifetime and negligible in size — not worth a larger patch surface.
+    *Accepted minor — the leak shape, in full* (a timed-out wait strands more than one dictionary entry, and the
+    two paths leak differently):
+    - **`SendReceive` (sync path):** a reply that arrives *strictly after* we gave up leaves one stale entry in
+      `reply_packets`. A reply that has *already landed* when the deadline expires is **not** lost — the loop
+      re-checks `reply_packets` before re-reading the clock, so it is returned, not discarded.
+    - **`VirtualMachine.GetThreads` / `ThreadMirror.GetFrames` (async path, `Connection.Send (…, cb, count)`):** a
+      reply that never arrives strands `reply_cbs [id]`, `reply_cb_counts [id]` and the captured closure; for
+      `GetThreads` that closure also pins a per-call `ManualResetEvent` which is never disposed (being reachable,
+      it is not finalized either).
+    - **`GetThreads` accumulates; `GetFrames` does not.** `ThreadMirror.FetchFrames` has a `fetching` latch
+      (`if (fetching || !cacheInvalid) return;`), so a wedged target strands at most **one** request per thread and
+      later `GetFrames` calls simply re-wait on the same `fetchingEvent` — self-healing if the target un-wedges.
+      `GetThreads` has **no such latch** and assigns `threadCache` only *after* a successful wait, so against a
+      wedged target **every** read fires **another** duplicate `VM_GetThreads` and strands another set.
+
+    Accepted anyway: a few hundred bytes per call, capped by the `Connection`'s lifetime (the dictionaries die with
+    it), and a target this wedged is already a terminal state for the session — not worth a larger patch surface in
+    foreign source. Recorded here so a future re-vendorer is not misled about the magnitude.
+
+    *Why there is no unit test for the bound:* `Connection` is `public abstract` (this file, `class Connection`) —
+    but `SendReceive` is **private**, the new `ReplyTimeoutMs` is **internal**, and driving either needs a live
+    socket peer, so the test assembly cannot reach this loop directly. The bound is proved against a real
+    (SIGSTOP-able) mono target instead; the live Mono tests that exist today pass with `ReplyTimeoutMs = 0` and so
+    prove the patch is **inert at its default**.
 
 No file in the must-keep (attach + callstack) set was excluded or gutted; the escape-hatch trigger
 was not hit. The stable public API contract (`VirtualMachineManager.Connect`, `VirtualMachine`
