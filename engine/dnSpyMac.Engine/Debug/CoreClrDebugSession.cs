@@ -328,7 +328,7 @@ public sealed class CoreClrDebugSession : IDebugSession
         catch { }
     }
 
-    // ── Deferred to M3b-3 ──
+    // ── Stepping + locals (M3b-3); attach is not a CoreCLR concept here — we launch netcoredbg ourselves ──
     public void Attach(string host, int port) => throw new NotSupportedException("CoreCLR sessions launch, not attach-by-port");
     // Single-step the given thread. Publish Running FIRST — this is LOAD-BEARING, not cosmetic: the app
     // refreshes the Variables tree and the paused-line highlight on `.onChange(of: debug.state){ if s == .paused }`
@@ -342,6 +342,66 @@ public sealed class CoreClrDebugSession : IDebugSession
         SetState(DebugState.Running, null);
         try { _dap.Request(cmd, new { threadId }).Wait(5_000); } catch { }   // off the pump, like Suspend/Resume
     }
-    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => Array.Empty<LocalInfo>();   // M3b-3
-    public IReadOnlyList<LocalInfo> ExpandValue(string handle) => Array.Empty<LocalInfo>();              // M3b-3
+    // The frame's locals + params, flattened from the DAP scopes. netcoredbg already renders `value` as a
+    // display string, so (unlike Mono) NO value formatter is needed. Handles are the DAP variablesReference,
+    // valid ONLY for the current stop — re-resolved from the live suspension each call, never cached.
+    public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex)
+    {
+        try
+        {
+            // -1 = no map, a map for a DIFFERENT thread, or a bad index → (re-)fetch this thread's stack, then retry.
+            // Never use a stale id: DAP recycles frame ids per stop, so one would silently address another frame.
+            int frameId = FrameIdFor(threadId, frameIndex);
+            if (frameId < 0) { CallStack(threadId); frameId = FrameIdFor(threadId, frameIndex); }
+            if (frameId < 0) return Array.Empty<LocalInfo>();
+
+            var body = _dap.Request("scopes", new { frameId }).Result;
+            var list = new List<LocalInfo>();
+            if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("scopes", out var arr))
+                foreach (var sc in arr.EnumerateArray())
+                {
+                    // Skip statics/globals — DAP flags them `expensive`, and Mono's Locals surfaces only
+                    // this+params+locals, so skipping keeps the two backends' Variables trees equivalent.
+                    // (Name check as a fallback in case the adapter doesn't set the flag.)
+                    if (sc.TryGetProperty("expensive", out var ex) && ex.ValueKind == JsonValueKind.True) continue;
+                    string scopeName = sc.TryGetProperty("name", out var sn) ? (sn.GetString() ?? "") : "";
+                    if (scopeName.Contains("Static", StringComparison.OrdinalIgnoreCase) ||
+                        scopeName.Contains("Global", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    int vr = sc.TryGetProperty("variablesReference", out var vrEl) && vrEl.ValueKind == JsonValueKind.Number
+                        ? vrEl.GetInt32() : 0;
+                    if (vr != 0) list.AddRange(ReadVariables(vr));   // flatten every kept scope, in order
+                }
+            return list;
+        }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // Children of the value the handle points at — the handle IS the DAP variablesReference. A stale
+    // reference (used after a resume) makes netcoredbg fault → caught → empty (no throw).
+    public IReadOnlyList<LocalInfo> ExpandValue(string handle)
+    {
+        if (!int.TryParse(handle, out int varRef) || varRef == 0) return Array.Empty<LocalInfo>();
+        try { return ReadVariables(varRef); }
+        catch { return Array.Empty<LocalInfo>(); }
+    }
+
+    // DAP variables{variablesReference} → LocalInfo[]. A child's own variablesReference is both its
+    // HasChildren flag (0 = leaf) and its Handle. Runs on the RPC/caller thread, never the pump.
+    private List<LocalInfo> ReadVariables(int variablesReference)
+    {
+        var list = new List<LocalInfo>();
+        var body = _dap.Request("variables", new { variablesReference }).Result;
+        if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("variables", out var arr))
+            foreach (var v in arr.EnumerateArray())
+            {
+                string name = v.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
+                string value = v.TryGetProperty("value", out var val) ? (val.GetString() ?? "") : "";
+                string type = v.TryGetProperty("type", out var t) ? (t.GetString() ?? "") : "";
+                int childRef = v.TryGetProperty("variablesReference", out var cr) && cr.ValueKind == JsonValueKind.Number
+                    ? cr.GetInt32() : 0;
+                list.Add(new LocalInfo(name, value, type, childRef != 0, childRef.ToString()));
+            }
+        return list;
+    }
 }
