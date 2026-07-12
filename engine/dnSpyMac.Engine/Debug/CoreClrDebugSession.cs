@@ -520,9 +520,11 @@ public sealed class CoreClrDebugSession : IDebugSession
     // field for the first time. netcoredbg DOES synthesize the node, and it arrives as a CHILD of the expanded object,
     // NEVER as a scope (which is why the scope-name skip in Locals is dead code — see there):
     //     {"name":"Static members", "type":"", "value":"", "variablesReference":4}
-    // Note the EMPTY type AND EMPTY value — it is a pure container, and the only child that renders with neither.
-    // What distinguishes it from a genuinely empty leaf is its variablesReference: expanding THAT handle in turn
-    // yields the statics themselves (the fixture's `Thing` → {"name":"Count","type":"int","value":"3"}).
+    // Note the EMPTY type AND EMPTY value — it is a pure container, not a rendered value. That pair is NOT an
+    // identifying invariant, though, and must NOT be used as one (nothing we measured rules out some other child
+    // arriving empty/empty). What actually separates it from a genuinely empty leaf is its NON-ZERO
+    // variablesReference — expanding THAT handle in turn yields the statics themselves (the fixture's `Thing` →
+    // {"name":"Count","type":"int","value":"3"}). Identify it by the handle, never by `type == "" && value == ""`.
     // We deliberately KEEP it (the M3b-3 decision, now on measured ground): dnSpy's own Locals/Watch shows static
     // members; the node arrives already LAZY — behind its own handle, so it costs NOTHING (no extra `variables`
     // round-trip) until the user actually expands it; and dropping a node on a display-string match would discard real

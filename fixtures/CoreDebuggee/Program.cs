@@ -22,7 +22,7 @@ static class Program {
 sealed class Thing {
     public int Bar = 7;
     public string Label = "thing";
-    public static int Count = 3;      // does netcoredbg synthesize a "Static members" child? — Task 6 reconciles this
+    public static int Count = 3;      // Task 6 ANSWER: yes — as a "Static members" CHILD of the object (never a scope), empty type/value, lazy behind its own handle
 }
 static class Probe {
     public static int Run(int n) => Inspect(new Thing(), new[] { n, 2, 3 });

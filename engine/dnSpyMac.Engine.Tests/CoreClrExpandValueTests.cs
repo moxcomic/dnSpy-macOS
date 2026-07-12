@@ -36,7 +36,8 @@ namespace DnSpyMac.Engine.Tests;
 ///     ReadVariables therefore keeps it (the M3b-3 decision), and it is now a measured fact rather than an inference.
 ///   • The Statics/Globals/"Static members" SCOPE-name skip in CoreClrDebugSession.Locals is CONFIRMED DEAD CODE for
 ///     netcoredbg: `scopes` returns exactly one scope, "Locals", with params AND locals already flattened into it.
-///     It is kept as a cheap defence (DAP permits such a scope, and other adapters emit one) — not because it fires.
+///     It is kept as a cheap defence for a HYPOTHETICAL adapter — a future netcoredbg, or a second DAP backend — that
+///     DOES emit such a scope, which DAP permits. We have never observed one: this is insurance, not a live path.
 ///   • Array elements are named "[0]"/"[1]"/"[2]" — no synthetic "Length" child.
 ///
 /// Values are asserted where they are STABLE (Bar=7, Label="thing", Count=3, arr[1]=2, arr[2]=3) and NOT where they
@@ -85,21 +86,22 @@ public class CoreClrExpandValueTests
         int inspectLine = decompile.Decompile(typeNodeId, "csharp").Members
             .First(m => m.Id == NodeId.Member(i, inspect.MDToken.Raw)).Line;
 
-        var states = new List<string>();      // `states` is the lock for BOTH fields
+        object gate = new();                  // the lock for the WHOLE notify payload — `pausedTid` is its only field
         long? pausedTid = null;               // the DAP thread id is a large opaque long — do NOT narrow it
-        // Both fields are written on the DAP read-pump thread and read on the test thread, so both are touched only
-        // under the same lock. `pausedTid` especially: a `long?` is a 16-byte struct — two stores, not one atomic
-        // word — so an unsynchronized read on arm64 can see HasValue:true beside a torn/stale 0.
-        long? Paused() { lock (states) return pausedTid; }
-        void ClearPaused() { lock (states) pausedTid = null; }
+        // `pausedTid` is written on the DAP read-pump thread (Notify fires synchronously out of SetState) and read
+        // here on the test thread, so EVERY touch of it goes through `gate`: a `long?` is a 16-byte struct — two
+        // stores, not one atomic word — so an unsynchronized read on arm64 can see HasValue:true beside a torn/stale
+        // 0, and svc.Locals(tid, 0) would then answer empty and fail this test spuriously. These two helpers are the
+        // ONLY way the test thread touches the field. A plain gate, not the List<string> that CoreClrStepLocalsTests
+        // locks: that test ASSERTS on its list of states, this one never reads one, so a list here would be write-only.
+        long? Paused() { lock (gate) return pausedTid; }
+        void ClearPaused() { lock (gate) pausedTid = null; }
         svc.Notify = (method, payload) =>
         {
-            if (method == "debug/state" && payload is DebugStateEvent se)
-                lock (states)
-                {
-                    states.Add(se.State);
-                    if (se.State == "paused") pausedTid = se.ThreadId;
-                }
+            lock (gate)
+            {
+                if (method == "debug/state" && payload is DebugStateEvent se && se.State == "paused") pausedTid = se.ThreadId;
+            }
             return Task.CompletedTask;
         };
         try
