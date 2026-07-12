@@ -330,7 +330,18 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     // ── Deferred to M3b-3 ──
     public void Attach(string host, int port) => throw new NotSupportedException("CoreCLR sessions launch, not attach-by-port");
-    public void Step(long threadId, StepKind kind) { /* M3b-3 */ }
+    // Single-step the given thread. Publish Running FIRST — this is LOAD-BEARING, not cosmetic: the app
+    // refreshes the Variables tree and the paused-line highlight on `.onChange(of: debug.state){ if s == .paused }`
+    // (WorkspaceView.swift:72-73), and SetState DEDUPES a same-state transition — so a step that went
+    // Paused→Paused would leave the app stale. MonoDebugSession.Step publishes Running before its resume for
+    // exactly this reason. If netcoredbg also emits `continued`, this extra SetState is harmlessly deduped.
+    // The pump's stopped{reason:"step"} lands us back in Paused (no pump change needed).
+    public void Step(long threadId, StepKind kind)
+    {
+        string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
+        SetState(DebugState.Running, null);
+        try { _dap.Request(cmd, new { threadId }).Wait(5_000); } catch { }   // off the pump, like Suspend/Resume
+    }
     public IReadOnlyList<LocalInfo> Locals(long threadId, int frameIndex) => Array.Empty<LocalInfo>();   // M3b-3
     public IReadOnlyList<LocalInfo> ExpandValue(string handle) => Array.Empty<LocalInfo>();              // M3b-3
 }
