@@ -5,10 +5,15 @@ using DnSpyMac.Engine.Protocol;
 namespace DnSpyMac.Engine;
 
 /// A CoreCLR debug session over netcoredbg's Debug Adapter Protocol (via DapClient), behind IDebugSession.
-/// M3b-1 scope: launch (stop-at-entry) + state + threads + call stack + suspend/resume. Breakpoints,
-/// stepping, and locals are stubbed (M3b-2/M3b-3). Frames carry Token:0/ILOffset:-1 — DebugService.Enrich
-/// resolves them to a tree node by method NAME (DAP gives no metadata token). Cross-thread discipline
-/// mirrors MonoDebugSession: the DAP read-pump fires state transitions; a lock guards State + dedups.
+/// Implements the full IDebugSession surface over DAP: launch (stop-at-entry) + state + threads + call stack
+/// + suspend/resume (M3b-1), function breakpoints (M3b-2), and stepping + locals/expand (M3b-3). Attach is
+/// NotSupported — we launch netcoredbg ourselves rather than attaching by port.
+/// Two DAP-imposed seams to keep in mind:
+///   • Frames carry Token:0/ILOffset:-1 (DAP exposes no metadata token) — DebugService.Enrich resolves them to
+///     a tree node by method NAME, and breakpoints bind by the "Type.Method" name for the same reason.
+///   • Locals handles ARE the DAP variablesReference: valid ONLY for the current stop, never cached across one.
+/// Cross-thread discipline mirrors MonoDebugSession: the DAP read-pump fires state transitions; a lock guards
+/// State + dedups. The pump must never block on a DAP response (see OnDapEvent).
 public sealed class CoreClrDebugSession : IDebugSession
 {
     private readonly DapClient _dap;
@@ -360,16 +365,24 @@ public sealed class CoreClrDebugSession : IDebugSession
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("scopes", out var arr))
                 foreach (var sc in arr.EnumerateArray())
                 {
-                    // Skip statics/globals — DAP flags them `expensive`, and Mono's Locals surfaces only
-                    // this+params+locals, so skipping keeps the two backends' Variables trees equivalent.
-                    // (Name check as a fallback in case the adapter doesn't set the flag.)
+                    // Skip statics/globals scopes: DAP flags them `expensive`, and Mono's Locals surfaces only
+                    // this+params+locals. NOTE (verified against the vendored netcoredbg): it emits exactly ONE
+                    // scope, named "Locals", and never exposes statics as a scope — so neither filter fires
+                    // today. Statics instead reach the user as a synthesized "Static members" CHILD when an
+                    // object is expanded (see ReadVariables), which Mono does not show. The `expensive` flag is
+                    // the load-bearing guard here; the name check is a defensive fallback for other adapters —
+                    // held to ORDINAL EQUALITY against the known statics/globals scope names, because an
+                    // unbounded Contains on a string we don't control could drop a legitimate scope (say a
+                    // future "Locals (Globals view)") and hand back an EMPTY tree.
                     if (sc.TryGetProperty("expensive", out var ex) && ex.ValueKind == JsonValueKind.True) continue;
                     string scopeName = sc.TryGetProperty("name", out var sn) ? (sn.GetString() ?? "") : "";
-                    if (scopeName.Contains("Static", StringComparison.OrdinalIgnoreCase) ||
-                        scopeName.Contains("Global", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (scopeName is "Statics" or "Globals" or "Static members") continue;
 
+                    // TryGetInt32, not GetInt32 — the same defence as CallStack's frame-id read: the Number guard
+                    // does NOT prevent a FormatException on 1.5 or a value past Int32, and the outer catch would
+                    // swallow it, silently emptying the WHOLE scope list. 0 = "no variables" → skipped below.
                     int vr = sc.TryGetProperty("variablesReference", out var vrEl) && vrEl.ValueKind == JsonValueKind.Number
-                        ? vrEl.GetInt32() : 0;
+                        && vrEl.TryGetInt32(out var vrv) ? vrv : 0;
                     if (vr != 0) list.AddRange(ReadVariables(vr));   // flatten every kept scope, in order
                 }
             return list;
@@ -379,9 +392,11 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     // Children of the value the handle points at — the handle IS the DAP variablesReference. A stale
     // reference (used after a resume) makes netcoredbg fault → caught → empty (no throw).
+    // <= 0, not != 0: a DAP variablesReference is always POSITIVE (0 = leaf), but int.TryParse happily
+    // accepts "-5", which would otherwise be sent to netcoredbg as if it were a real handle.
     public IReadOnlyList<LocalInfo> ExpandValue(string handle)
     {
-        if (!int.TryParse(handle, out int varRef) || varRef == 0) return Array.Empty<LocalInfo>();
+        if (!int.TryParse(handle, out int varRef) || varRef <= 0) return Array.Empty<LocalInfo>();
         try { return ReadVariables(varRef); }
         catch { return Array.Empty<LocalInfo>(); }
     }
@@ -398,8 +413,10 @@ public sealed class CoreClrDebugSession : IDebugSession
                 string name = v.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
                 string value = v.TryGetProperty("value", out var val) ? (val.GetString() ?? "") : "";
                 string type = v.TryGetProperty("type", out var t) ? (t.GetString() ?? "") : "";
+                // TryGetInt32 (see Locals): a non-Int32 Number would throw out of the whole variables read,
+                // emptying the ENTIRE list rather than degrading this one child to a leaf.
                 int childRef = v.TryGetProperty("variablesReference", out var cr) && cr.ValueKind == JsonValueKind.Number
-                    ? cr.GetInt32() : 0;
+                    && cr.TryGetInt32(out var crv) ? crv : 0;
                 list.Add(new LocalInfo(name, value, type, childRef != 0, childRef.ToString()));
             }
         return list;
