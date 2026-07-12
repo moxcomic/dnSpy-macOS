@@ -49,8 +49,13 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
-    public event Action? TypeLoaded;                     // wired in M3b-2; never fired in M3b-1
-    public event Action<object, bool, int>? BreakpointChanged;   // fired in Task 5
+    // Declared to satisfy IDebugSession, but NEVER invoked here (only Mono/Fake fire it): netcoredbg resolves
+    // pending function breakpoints ITSELF as types load and reports the bind through a `breakpoint` event, so
+    // there is nothing for a TypeLoaded re-bind pass to do. BreakpointService still subscribes; it just never runs.
+    public event Action? TypeLoaded;
+    // Fired on BOTH legs of netcoredbg's async bind: once from the setFunctionBreakpoints response continuation
+    // (verified:false — it has not resolved yet), then again from the `breakpoint` event once it actually binds.
+    public event Action<object, bool, int>? BreakpointChanged;
 
     public CoreClrDebugSession(string netcoredbgPath) => _dap = new DapClient(netcoredbgPath);
 
@@ -339,8 +344,13 @@ public sealed class CoreClrDebugSession : IDebugSession
     // refreshes the Variables tree and the paused-line highlight on `.onChange(of: debug.state){ if s == .paused }`
     // (WorkspaceView.swift:72-73), and SetState DEDUPES a same-state transition — so a step that went
     // Paused→Paused would leave the app stale. MonoDebugSession.Step publishes Running before its resume for
-    // exactly this reason. If netcoredbg also emits `continued`, this extra SetState is harmlessly deduped.
-    // The pump's stopped{reason:"step"} lands us back in Paused (no pump change needed).
+    // exactly this reason.
+    // RECONCILED LIVE (Task 4, raw DAP dump): all three commands are accepted as `stepIn`/`next`/`stepOut` with
+    // {threadId} and each answers success:{} — and netcoredbg DOES emit its own `continued`
+    // ({allThreadsContinued:true, threadId}) before that response, followed by stopped{reason:"step"}. So the pump
+    // would publish Running on its own; ours just gets there first and netcoredbg's is then deduped by SetState.
+    // The belt stays: the ordering is ours by construction (we set Running before the request is even sent), so the
+    // state is guaranteed to CYCLE paused→running→paused rather than depending on a vendor event we don't control.
     public void Step(long threadId, StepKind kind)
     {
         string cmd = kind switch { StepKind.Into => "stepIn", StepKind.Out => "stepOut", _ => "next" };
@@ -365,16 +375,23 @@ public sealed class CoreClrDebugSession : IDebugSession
             if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("scopes", out var arr))
                 foreach (var sc in arr.EnumerateArray())
                 {
-                    // Skip statics/globals scopes: DAP flags them `expensive`, and Mono's Locals surfaces only
-                    // this+params+locals. NOTE (verified against the vendored netcoredbg): it emits exactly ONE
-                    // scope, named "Locals", and never exposes statics as a scope — so neither filter fires
-                    // today. Statics instead reach the user as a synthesized "Static members" CHILD when an
-                    // object is expanded (see ReadVariables), which Mono does not show. The `expensive` flag is
-                    // the load-bearing guard here; the name check is a defensive fallback for other adapters —
-                    // held to ORDINAL EQUALITY against the known statics/globals scope names, because an
-                    // unbounded Contains on a string we don't control could drop a legitimate scope (say a
-                    // future "Locals (Globals view)") and hand back an EMPTY tree.
-                    if (sc.TryGetProperty("expensive", out var ex) && ex.ValueKind == JsonValueKind.True) continue;
+                    // Skip a statics/globals scope — Mono's Locals surfaces only this+params+locals, and we match it.
+                    // RECONCILED LIVE (Task 4, netcoredbg 3.x / net10.0, raw DAP dump): `scopes` returns EXACTLY ONE
+                    // scope, and its literal is
+                    //     {"expensive": false, "name": "Locals", "namedVariables": 2, "variablesReference": 1}
+                    // — params AND locals flattened together (the fixture's `a` and `x` both land in it); there is no
+                    // "Arguments"/"Statics"/"Globals" scope at all. So the skip below never fires against netcoredbg.
+                    //
+                    // WHY THIS TESTS THE NAME AND NOT `expensive`: an earlier draft skipped `expensive:true`, which
+                    // was a category error — DAP's `expensive` means "costly to fetch, don't expand me eagerly", NOT
+                    // "these are statics". netcoredbg happens to emit `false`, so that skip was inert; but it is a
+                    // vendor literal we do not control, and had it ever read `true` we would have dropped the ONLY
+                    // scope there is and served an ALWAYS-EMPTY, never-erroring Variables tree. Positive
+                    // identification cannot fail that way: we drop a scope only when we can NAME it as statics.
+                    // Held to ORDINAL EQUALITY (not Contains) for the same reason — an unbounded substring match on a
+                    // display string we don't control could swallow a legitimate scope (say "Locals (Globals view)").
+                    // Statics do still reach the user, but as a synthesized "Static members" CHILD of an expanded
+                    // object (see ReadVariables) — never as a scope.
                     string scopeName = sc.TryGetProperty("name", out var sn) ? (sn.GetString() ?? "") : "";
                     if (scopeName is "Statics" or "Globals" or "Static members") continue;
 
@@ -403,6 +420,17 @@ public sealed class CoreClrDebugSession : IDebugSession
 
     // DAP variables{variablesReference} → LocalInfo[]. A child's own variablesReference is both its
     // HasChildren flag (0 = leaf) and its Handle. Runs on the RPC/caller thread, never the pump.
+    // RECONCILED LIVE (Task 4, raw DAP dump): a variable is
+    //     {"evaluateName":"a", "name":"a", "type":"int", "value":"0", "variablesReference":0}
+    // — exactly the four fields read below (`evaluateName` is netcoredbg's expression round-trip; we have no watch
+    // window yet, so we ignore it), with `value` already rendered as a display string (hence no Mono-style formatter)
+    // and `variablesReference:0` marking a leaf.
+    // "Static members": netcoredbg synthesizes this as a CHILD of an expanded object (never as a scope) — and we
+    // deliberately KEEP it. dnSpy's own Locals/Watch shows static members, it arrives already lazy (its own handle,
+    // so it costs nothing until the user expands it), and dropping a node on a display-string match would discard
+    // real data the backend handed us just to look more like Mono, whose omission of statics is a limitation and not
+    // a spec. The two backends are allowed to differ in richness. (The fixture never exercises this: both its locals
+    // are `int` leaves and `Program` is a static class with no static fields — so nothing here expands at all.)
     private List<LocalInfo> ReadVariables(int variablesReference)
     {
         var list = new List<LocalInfo>();
