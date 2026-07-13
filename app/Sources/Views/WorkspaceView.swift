@@ -13,6 +13,8 @@ struct WorkspaceView: View {
     @StateObject private var debug = DebugStore(engine: EngineClient.shared)
     @StateObject private var breakpoints = BreakpointStore(engine: EngineClient.shared)
     @StateObject private var variables = VariablesStore(engine: EngineClient.shared)
+    @StateObject private var mcp = MCPStore(engine: EngineClient.shared)
+    @State private var showMCP = false
     @State private var drawerMode = "analyzer"
     @State private var debugPresented = false
     @State private var breakpointsPresented = false
@@ -30,10 +32,18 @@ struct WorkspaceView: View {
         }
         .background { navigationShortcuts }
         .overlay { quickOpenOverlay }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showMCP.toggle() } label: {
+                    Label("MCP", systemImage: mcpRunning ? "network.badge.shield.half.filled" : "network")
+                }
+                .popover(isPresented: $showMCP, arrowEdge: .bottom) { MCPPanel(store: mcp) }
+            }
+        }
         // Start the engine, then attach the debug/breakpoint subscription (needs conn connected first).
         // Wired here (not in BreakpointsPanel) because it drives the always-visible gutter marker, so it
         // must stay active regardless of which bottom drawer is open.
-        .task { await engine.start(); await breakpoints.subscribe() }
+        .task { await engine.start(); await breakpoints.subscribe(); await mcp.refresh() }
         .onChange(of: engine.assemblies) { _, a in store.setRoots(a) }
         .onChange(of: selection) { _, id in
             if let id { history.visit(id) }
@@ -229,6 +239,8 @@ struct WorkspaceView: View {
         drawerMode = "analyzer"
         analyzer.analyze(nodeId: item.node.id, label: item.node.label, kind: item.node.kind)
     }
+
+    private var mcpRunning: Bool { if case .running = mcp.state { return true }; return false }
 
     // Only type/member nodes decompile; asm/ns/res/resfolder show the inspector or a resource view.
     private func isDecompilable(_ id: String?) -> Bool {
