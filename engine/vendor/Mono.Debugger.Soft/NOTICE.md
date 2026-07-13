@@ -91,8 +91,11 @@ Vendored for dnSpy-macOS to provide the Mono Soft-Debugger (SDB) client used by
     *Why there is no unit test for the bound:* `Connection` is `public abstract` (this file, `class Connection`) —
     but `SendReceive` is **private**, the new `ReplyTimeoutMs` is **internal**, and driving either needs a live
     socket peer, so the test assembly cannot reach this loop directly. The bound is proved against a real
-    (SIGSTOP-able) mono target instead; the live Mono tests that exist today pass with `ReplyTimeoutMs = 0` and so
-    prove the patch is **inert at its default**.
+    (SIGSTOP-able) mono target instead. Those live Mono tests run THROUGH `MonoDebugSession`, whose `Attach` opts in
+    at 10 s (`SetReplyTimeout(10_000)`) — so they exercise the **10 s bound, not `ReplyTimeoutMs = 0`**, and what they
+    prove is that the bound is **invisible in normal operation** (a healthy target answers long before it expires).
+    Inertness at the default is still true, but BY CONSTRUCTION — the `ReplyTimeoutMs == 0` branch is byte-identical
+    to upstream (the `default 0 = infinite = upstream behaviour` noted above) — not because any test runs at 0.
 
 No file in the must-keep (attach + callstack) set was excluded or gutted; the escape-hatch trigger
 was not hit. The stable public API contract (`VirtualMachineManager.Connect`, `VirtualMachine`

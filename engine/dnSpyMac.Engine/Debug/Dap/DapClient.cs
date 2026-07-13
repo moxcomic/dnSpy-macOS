@@ -270,7 +270,7 @@ public sealed class DapClient : IDisposable
     {
         // Queue the disconnect (never blocks), close the outbox, and give the write pump a SHORT window to flush it.
         // A HEALTHY adapter still receives its disconnect (VERIFIED by recording the bytes that reach a live adapter's
-        // stdin: seq 3, command "disconnect", arrives before the Kill below). A wedged one — pipe already full —
+        // stdin: the "disconnect" command arrives before the Kill below). A wedged one — pipe already full —
         // simply loses it, and is killed a line later regardless; that Kill is also what unblocks the pump's parked
         // write (the pipe's read end dies → EPIPE → the catch in WritePump → the thread exits). Dispose must NEVER
         // hang, so the join is bounded.
