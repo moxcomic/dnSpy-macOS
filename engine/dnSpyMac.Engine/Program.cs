@@ -16,4 +16,10 @@ var rpc = new JsonRpc(handler);
 rpc.AddLocalRpcTarget(api);
 api.SetDebugNotify((method, arg) => rpc.NotifyAsync(method, arg));
 rpc.StartListening();
-await rpc.Completion;
+// The MCP host (if the app started one via mcp/start) is torn down here on engine exit. Normal teardown is
+// stdin-EOF: when the app closes the pipe, rpc.Completion completes and this finally runs. KNOWN LIMITATION
+// (documented, not fixed this slice): the ASP.NET host installs a SIGTERM handler, so if the engine is SIGTERMed
+// WHILE the MCP host is running it won't exit on that signal (needs SIGKILL); the app uses stdin-EOF teardown,
+// not SIGTERM, so this doesn't bite in normal operation.
+try { await rpc.Completion; }
+finally { await api.ShutdownMcp(); }

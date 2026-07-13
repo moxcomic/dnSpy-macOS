@@ -13,6 +13,8 @@ public sealed class RpcApi
     private readonly ResourceService _resources;
     private readonly DebugService _debug;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly McpServer _mcp = new();
+    private readonly SemaphoreSlim _mcpGate = new(1, 1);   // serializes start/stop; NOT the workspace gate
 
     public RpcApi(Workspace ws)
     {
@@ -89,4 +91,41 @@ public sealed class RpcApi
     public Task<Breakpoint> DebugSetBreakpoint(string nodeId, int line) => Guarded(() => _debug.SetBreakpoint(nodeId, line));
     [JsonRpcMethod("debug/clearBreakpoint")]
     public Task<bool> DebugClearBreakpoint(int id) => Guarded(() => _debug.ClearBreakpoint(id));
+
+    // MCP control plane. Deliberately NOT wrapped in Guarded — these manage the HTTP host lifecycle, not the
+    // Workspace; holding the workspace gate across Kestrel start/stop would be wrong. A dedicated async gate
+    // serializes start against stop. The TOOLS the host exposes DO go through Guarded (they forward into the
+    // guarded RpcApi methods via McpTools).
+    [JsonRpcMethod("mcp/start")]
+    public async Task<McpStartResult> McpStart(int port = 0)
+    {
+        await _mcpGate.WaitAsync();
+        try
+        {
+            await _mcp.StartAsync(this, port);   // idempotent
+            return new McpStartResult(true, _mcp.Url, _mcp.Token, McpTools.Catalog, null);
+        }
+        catch (Exception ex)
+        {
+            return new McpStartResult(false, null, null, Array.Empty<McpToolInfo>(), ex.Message);
+        }
+        finally { _mcpGate.Release(); }
+    }
+
+    [JsonRpcMethod("mcp/stop")]
+    public async Task<bool> McpStop()
+    {
+        await _mcpGate.WaitAsync();
+        try { bool was = _mcp.IsRunning; await _mcp.StopAsync(); return was; }
+        finally { _mcpGate.Release(); }
+    }
+
+    [JsonRpcMethod("mcp/status")]
+    public Task<McpStartResult> McpStatus() =>
+        Task.FromResult(_mcp.IsRunning
+            ? new McpStartResult(true, _mcp.Url, _mcp.Token, McpTools.Catalog, null)
+            : new McpStartResult(false, null, null, Array.Empty<McpToolInfo>(), null));
+
+    /// Called on engine shutdown (Program.cs) so the port closes cleanly.
+    public Task ShutdownMcp() => _mcp.StopAsync();
 }
