@@ -12,22 +12,26 @@ namespace DnSpyMac.Engine;
 /// Owns the on-demand MCP HTTP host: Kestrel bound to loopback, a bearer-token gate, and the ModelContextProtocol
 /// SDK's Streamable-HTTP transport exposing McpTools over the SHARED RpcApi. Start is idempotent AND concurrency-safe
 /// (serialized by _lifecycleLock). A fresh WebApplication (and fresh token) per start; Stop fully disposes it. On a
-/// bind failure the half-built host is disposed and _app stays null — so Start never leaks a WebApplication / DI
-/// container / half-open socket, and the caller can turn the failure into McpStartResult(Ok:false).
+/// bind failure the half-built host is disposed and _state stays null — so Start never leaks a WebApplication / DI
+/// container / half-open socket, and the caller can turn the failure into McpStartResult(Ok:false). The running
+/// {app, url, token} live in ONE volatile record reference so a status read can never tear (see Current).
 public sealed class McpServer
 {
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);   // serialize Start/Stop so idempotency is race-free
-    private WebApplication? _app;
-    public string? Url { get; private set; }
-    public string? Token { get; private set; }
-    public bool IsRunning => _app is not null;
+    private sealed record HostState(WebApplication App, string Url, string Token);
+    private volatile HostState? _state;
+    public bool IsRunning => _state is not null;
+    public string? Url => _state?.Url;
+    public string? Token => _state?.Token;
+    /// Atomic snapshot for status/start reads — ONE volatile read, so a caller never sees a torn {running, null-url}.
+    public (string Url, string Token)? Current { get { var s = _state; return s is null ? null : (s.Url, s.Token); } }
 
     public async Task StartAsync(RpcApi api, int port)
     {
         await _lifecycleLock.WaitAsync();
         try
         {
-            if (_app is not null) return;   // idempotent — a second start keeps the already-running instance
+            if (_state is not null) return;   // idempotent — a second start keeps the already-running instance
 
             string token = ToBase64Url(RandomNumberGenerator.GetBytes(32));
             var builder = WebApplication.CreateSlimBuilder();
@@ -55,14 +59,13 @@ public sealed class McpServer
                 // Derive Url from the REAL bound address (host included), never a literal — so Url can't lie: a
                 // non-loopback bind would surface here and fail the smoke test's loopback assertion.
                 var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
-                Url = addresses.First().TrimEnd('/') + "/mcp";
-                Token = token;
-                _app = app;
+                var url = addresses.First().TrimEnd('/') + "/mcp";
+                _state = new HostState(app, url, token);   // single atomic publish of {app, url, token}
             }
             catch
             {
                 await app.DisposeAsync();   // bind failure (e.g. a busy fixed port): don't leak app / DI container / socket
-                throw;                      // _app stays null; the caller still sees the failure
+                throw;                      // _state stays null; the caller still sees the failure
             }
         }
         finally { _lifecycleLock.Release(); }
@@ -73,11 +76,9 @@ public sealed class McpServer
         await _lifecycleLock.WaitAsync();
         try
         {
-            var app = _app;
-            if (app is null) return;   // double-check inside the lock — nothing running
-            _app = null; Url = null; Token = null;
-            try { await app.StopAsync(); } catch { }
-            await app.DisposeAsync();
+            var s = _state;
+            _state = null;   // publish "not running" as one atomic flip BEFORE teardown; status readers never tear
+            if (s is not null) { try { await s.App.StopAsync(); } catch { } await s.App.DisposeAsync(); }
         }
         finally { _lifecycleLock.Release(); }
     }

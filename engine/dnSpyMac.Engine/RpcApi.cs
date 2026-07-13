@@ -103,7 +103,10 @@ public sealed class RpcApi
         try
         {
             await _mcp.StartAsync(this, port);   // idempotent
-            return new McpStartResult(true, _mcp.Url, _mcp.Token, McpTools.Catalog, null);
+            var cur = _mcp.Current;              // one atomic read — never a torn {ok:true, url:null}
+            return cur is {} c
+                ? new McpStartResult(true, c.Url, c.Token, McpTools.Catalog, null)
+                : new McpStartResult(false, null, null, Array.Empty<McpToolInfo>(), "mcp: host stopped during start");
         }
         catch (Exception ex)
         {
@@ -121,10 +124,13 @@ public sealed class RpcApi
     }
 
     [JsonRpcMethod("mcp/status")]
-    public Task<McpStartResult> McpStatus() =>
-        Task.FromResult(_mcp.IsRunning
-            ? new McpStartResult(true, _mcp.Url, _mcp.Token, McpTools.Catalog, null)
+    public Task<McpStartResult> McpStatus()
+    {
+        var cur = _mcp.Current;   // one atomic read — no torn {ok:true, url:null}
+        return Task.FromResult(cur is {} c
+            ? new McpStartResult(true, c.Url, c.Token, McpTools.Catalog, null)
             : new McpStartResult(false, null, null, Array.Empty<McpToolInfo>(), null));
+    }
 
     /// Called on engine shutdown (Program.cs) so the port closes cleanly.
     public Task ShutdownMcp() => _mcp.StopAsync();
