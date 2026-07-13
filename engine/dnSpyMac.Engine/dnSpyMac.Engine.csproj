@@ -9,8 +9,10 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="dnlib" Version="4.4.0" />
     <PackageReference Include="ICSharpCode.Decompiler" Version="9.0.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.0.0-preview.2" />
     <PackageReference Include="StreamJsonRpc" Version="2.19.27" />
     <ProjectReference Include="..\vendor\Mono.Debugger.Soft\Mono.Debugger.Soft.csproj" />
   </ItemGroup>
