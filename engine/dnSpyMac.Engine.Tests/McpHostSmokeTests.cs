@@ -25,6 +25,14 @@ public class McpHostSmokeTests
             using var http = new HttpClient();
             var unauth = await http.GetAsync(server.Url);
             Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+
+            // Positive path: the SAME endpoint WITH the token must clear the gate — i.e. NOT 401. (A GET to /mcp
+            // may return 400/405/406 since MCP wants POST/SSE — fine; the point is the token is accepted, so a
+            // mutation that 401s every request can't leave this test green.)
+            using var authed = new HttpClient();
+            authed.DefaultRequestHeaders.Add("Authorization", $"Bearer {server.Token}");
+            var ok = await authed.GetAsync(server.Url);
+            Assert.NotEqual(HttpStatusCode.Unauthorized, ok.StatusCode);
         }
         finally { await server.StopAsync(); }
         Assert.False(server.IsRunning);
