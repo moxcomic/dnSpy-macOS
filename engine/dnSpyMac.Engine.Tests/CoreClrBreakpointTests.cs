@@ -29,7 +29,8 @@ public class CoreClrBreakpointTests
         string root = RepoRoot();
         string netcoredbg = Path.Combine(root, "engine/vendor/netcoredbg/netcoredbg");
         string dll = Path.Combine(root, "fixtures/CoreDebuggee/bin/Debug/net10.0/CoreDebuggee.dll");
-        if (!File.Exists(netcoredbg) || !File.Exists(dll)) return;   // run scripts/get-netcoredbg.sh + build-fixtures.sh
+        // Quiet skip without the prerequisites; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("netcoredbg", netcoredbg), ("CoreDebuggee.dll", dll))) return;
 
         var ws = new Workspace();
         var module = ModuleDefMD.Load(dll);
@@ -43,11 +44,25 @@ public class CoreClrBreakpointTests
         int workLine = decompile.Decompile(typeNodeId, "csharp").Members
             .First(m => m.Id == NodeId.Member(i, work.MDToken.Raw)).Line;
 
-        bool bound = false; int? pausedTid = null;
+        object gate = new();                          // the lock for the WHOLE notify payload — BOTH fields below
+        bool bound = false; long? pausedTid = null;   // the DAP thread id is a large opaque long — do NOT narrow it
+        // BOTH fields are written on the DAP read-pump thread (Notify fires synchronously out of SetState) and read
+        // here on the test thread, so BOTH are touched under `gate`. `pausedTid` is the one that MUST be: a `long?`
+        // is a 16-byte struct — two stores, not one atomic word — so an unsynchronized read on arm64 can observe
+        // HasValue:true alongside a torn/stale value of 0, and svc.CallStack(0) would then answer no frames and fail
+        // this test spuriously. (`bound` is a bool and cannot tear, so for it this is consistency, not a bug — but one
+        // lock for the whole payload is what CoreClrStepLocalsTests does and is what the next author will copy.)
+        // These three helpers are the ONLY way the test thread touches either field.
+        bool Bound() { lock (gate) return bound; }
+        long? Paused() { lock (gate) return pausedTid; }
+        void ClearPaused() { lock (gate) pausedTid = null; }
         svc.Notify = (method, payload) =>
         {
-            if (method == "debug/breakpoint" && payload is BreakpointEvent be && be.Bound) bound = true;
-            if (method == "debug/state" && payload is DebugStateEvent se && se.State == "paused") pausedTid = (int?)se.ThreadId;
+            lock (gate)
+            {
+                if (method == "debug/breakpoint" && payload is BreakpointEvent be && be.Bound) bound = true;
+                if (method == "debug/state" && payload is DebugStateEvent se && se.State == "paused") pausedTid = se.ThreadId;
+            }
             return Task.CompletedTask;
         };
         try
@@ -57,13 +72,13 @@ public class CoreClrBreakpointTests
             var attach = svc.Launch(dll, "coreclr");
             Assert.True(attach.Ok, attach.Error);
 
-            Assert.True(Spin(() => bound), "debug/breakpoint never reported the function breakpoint bound");
-            Assert.True(Spin(() => pausedTid != null), "target never paused (stop-at-entry)");
+            Assert.True(Spin(Bound), "debug/breakpoint never reported the function breakpoint bound");
+            Assert.True(Spin(() => Paused() != null), "target never paused (stop-at-entry)");
 
-            pausedTid = null;                              // clear the entry-stop; the next Paused is the BP hit
+            ClearPaused();                                 // consume the entry-stop; the next Paused is the BP hit
             svc.Resume();
-            Assert.True(Spin(() => pausedTid != null), "breakpoint never hit within ~15s");
-            var frames = svc.CallStack(pausedTid!.Value).Frames;
+            Assert.True(Spin(() => Paused() != null), "breakpoint never hit within ~15s");
+            var frames = svc.CallStack(Paused()!.Value).Frames;
             Assert.Contains(frames, f => f.Method.Contains("Work"));
         }
         finally { svc.Detach(); }

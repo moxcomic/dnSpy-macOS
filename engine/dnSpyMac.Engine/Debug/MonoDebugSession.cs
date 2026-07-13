@@ -21,6 +21,32 @@ public sealed class MonoDebugSession : IDebugSession
     // pump can disable it exactly once when it fires; else it would re-trigger on every subsequent line.
     private StepEventRequest? _stepRequest;
     private readonly object _gate = new();
+    // The bound Attach applies to every SDB reply wait on this session (see Attach's SetReplyTimeout).
+    private readonly int _replyTimeoutMs;
+    // The bound Attach applies to the SDB CONNECT HANDSHAKE (VirtualMachineManager.Connect). Separate from the reply
+    // bound because the handshake runs BEFORE the reply bound is even in force (SetReplyTimeout is reached only after
+    // Connect returns), and it is bounded by a different mechanism — a worker Wait, not the vendored ReplyTimeoutMs.
+    private readonly int _handshakeTimeoutMs;
+
+    public MonoDebugSession() : this(10_000, 10_000) { }
+
+    /// Preserved so T4's MonoTimeoutTests keeps compiling (it constructs `new MonoDebugSession(replyTimeoutMs)`): a
+    /// shorter reply bound for the pump/wedge tests, production handshake bound.
+    public MonoDebugSession(int replyTimeoutMs) : this(replyTimeoutMs, 10_000) { }
+
+    /// Test seam: shorten the reply and/or handshake bounds so the wedged-target tests run in ms rather than seconds.
+    /// Production always uses the parameterless constructor's defaults (DebugService.DefaultFactory).
+    public MonoDebugSession(int replyTimeoutMs, int handshakeTimeoutMs)
+    {
+        // REJECT non-positive, never clamp — 0 means INFINITE (the reply bound to the vendored library, its documented
+        // "0 = infinite = upstream"; and a Task.Wait(0) handshake bound would time out INSTANTLY). Either 0 silently
+        // restores an unbounded/broken state while reading like "a shorter timeout"; negative is refused for the same
+        // reason. Same rule, same reasoning, as CoreClrDebugSession's test seam.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(replyTimeoutMs);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(handshakeTimeoutMs);
+        _replyTimeoutMs = replyTimeoutMs;
+        _handshakeTimeoutMs = handshakeTimeoutMs;
+    }
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
     public event Action<DebugState, long?>? StateChanged;
@@ -36,7 +62,52 @@ public sealed class MonoDebugSession : IDebugSession
     public void Attach(string host, int port)
     {
         var ep = new IPEndPoint(IPAddress.Parse(host), port);
-        _vm = VirtualMachineManager.Connect(ep);   // throws (SocketException) fast if nothing listens
+        // Bound the SDB connect HANDSHAKE. VirtualMachineManager.Connect runs the whole DWP handshake — a raw
+        // socket Receive of the handshake string, then the VM_GetVersion reply exchange — on THIS thread, which
+        // holds RpcApi's process-wide semaphore. A target that accepts the TCP connection but never completes the
+        // handshake (SIGSTOPped before attach — you attach BECAUSE it's hung; or a wrong host:port that accepts
+        // but never speaks DWP) would otherwise park here forever and freeze the WHOLE engine (tree, decompile,
+        // search), not just debugging. SetReplyTimeout below cannot help: it is reached only AFTER Connect returns.
+        // Bound Connect on a worker and abandon it on timeout. DELIBERATELY NOT a socket ReceiveTimeout — the SDB
+        // receiver thread shares this socket and must wait on it indefinitely (events arrive at arbitrary
+        // intervals); a ReceiveTimeout surviving into its steady loop would tear the connection down and break the
+        // event pump. A worker Wait touches no socket timeout and cannot do that.
+        var connect = Task.Run(() => VirtualMachineManager.Connect(ep));
+        // Task.Wait(int) has THREE outcomes, and the middle one is the trap:
+        //   • timed out          → returns false → abandon the worker + throw TimeoutException below
+        //   • completed FAULTED  → THROWS AggregateException(inner) — it does NOT return — so unwrap it, or a
+        //                          refused/reset Connect surfaces AggregateException and breaks callers that
+        //                          catch SocketException (MonoAttachIntegrationTests retries on exactly that).
+        //   • completed OK       → returns true → GetResult() hands back the VM
+        bool completed;
+        try
+        {
+            completed = connect.Wait(_handshakeTimeoutMs);
+        }
+        catch (AggregateException ae) when (ae.InnerException is not null)
+        {
+            throw ae.InnerException;   // restore the original SocketException (or whatever Connect threw)
+        }
+        if (!completed)
+        {
+            // Observe the abandoned task's eventual fault so it is not an unobserved task exception (same
+            // discipline as CoreCLR's WaitBounded). The worker + any started receiver thread are IsBackground and
+            // die with the process; only a socket leaks until exit — a LEAK, not a freeze. DebugService.Attach
+            // catches this, tears down, returns AttachResult(false, …), and releases the process-wide semaphore.
+            connect.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            throw new TimeoutException(
+                $"mono attach: the SDB handshake to {host}:{port} did not complete within {_handshakeTimeoutMs} ms (target alive but not answering).");
+        }
+        _vm = connect.GetAwaiter().GetResult();   // completed successfully → hand back the VM
+        // Bound every reply wait (vendored patch #3; the library's default is infinite). A target that is ALIVE but
+        // SILENT — wedged, not dead — would otherwise block an SDB read forever INSIDE RpcApi's process-wide
+        // semaphore and freeze the whole engine: assembly tree, decompilation, search, analyze, not just debugging.
+        // A DEAD target is already handled (the receive thread sets `disconnected` → VMDisconnectedException).
+        // 10 s is deliberately generous — the claim is "not forever", not "snappy". Threads/CallStack/Locals/
+        // ExpandValue already `catch → return empty` and DebugService wraps Pause/Resume/Step, so the resulting
+        // TimeoutException degrades exactly like CoreCLR's bounded reads do. Best-effort like the request below:
+        // an SDB build that rejects it must not fail the attach.
+        try { _vm.SetReplyTimeout(_replyTimeoutMs); } catch { }   // 10 s in production; the ctor seam shortens it for tests
         // Enable TypeLoad events so the pump can fire TypeLoaded and let pending breakpoints bind as their
         // declaring types load. Best-effort: a runtime that rejects the request must not fail the attach.
         try { _vm.CreateTypeLoadRequest().Enable(); } catch { }
@@ -65,8 +136,8 @@ public sealed class MonoDebugSession : IDebugSession
                     {
                         case VMDeathEvent: SetState(DebugState.Exited, null); _stop = true; break;
                         case VMDisconnectEvent: SetState(DebugState.Disconnected, null); _stop = true; break;
-                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, se.Thread.ThreadId); pause = true; break;
-                        case Mono.Debugger.Soft.BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, be.Thread.ThreadId); pause = true; break;
+                        case StepEvent se: try { _stepRequest?.Disable(); } catch { } _stepRequest = null; _intentionallySuspended = true; SetState(DebugState.Paused, SafeThreadId(se)); pause = true; break;
+                        case Mono.Debugger.Soft.BreakpointEvent be: _intentionallySuspended = true; SetState(DebugState.Paused, SafeThreadId(be)); pause = true; break;
                         case TypeLoadEvent: TypeLoaded?.Invoke(); break;   // let pending BPs bind BEFORE the post-loop resume
                         // VMStart / ThreadStart / ThreadDeath / others: nothing to surface this slice.
                     }
@@ -79,6 +150,39 @@ public sealed class MonoDebugSession : IDebugSession
         }
         catch (VMDisconnectedException) { SetState(DebugState.Disconnected, null); }
         catch { /* pump exits on teardown */ }
+    }
+
+    // The managed thread id of the thread an event fired on — a WIRE read, and never fatal to the pump.
+    //
+    // BOTH halves of `e.Thread.ThreadId` are SDB commands, not fields of the event packet: `Event.Thread` calls
+    // Object_GetInfo when that ThreadMirror isn't cached yet, and `ThreadMirror.ThreadId` calls Thread_GetId.
+    // (Hence the parameter is the EVENT, not a ThreadMirror: `SafeThreadId(e.Thread)` would evaluate `e.Thread` at
+    // the CALL SITE, leaving its wire read outside this try.) Attach now bounds every reply (SetReplyTimeout), so
+    // against a target that is ALIVE but SILENT these throw TimeoutException on the pump thread instead of blocking
+    // on it forever. Letting that reach the pump's outer catch would kill the pump SILENTLY — no state transition at
+    // all — leaving the session permanently deaf: even after the target un-wedges (SIGCONT) it could never report
+    // Paused/Running/Exited again, and the UI would sit on a stale state with no error. So swallow it here and
+    // return null: the EVENT is still true (the agent has already suspended the target for this breakpoint/step), we
+    // just don't know WHICH thread — so the pump still publishes Paused, still withholds the auto-resume, and keeps
+    // pumping. The session then recovers fully the moment the target answers again.
+    //
+    // NOT substitutable by the event's raw thread_id: that is the SDB OBJECT id, whereas ThreadId is the MANAGED
+    // thread id that Threads()/CallStack()/Step() all key off — swapping them would silently corrupt every thread id
+    // the app sees. Null degrades honestly instead (DebugStateEvent.ThreadId is long?, and the app renders a paused
+    // state with an empty call stack) — the same "wire failed → surface nothing" shape Threads()/CallStack()/Locals()
+    // already use.
+    //
+    // VMDisconnectedException is deliberately re-thrown: it means the target is genuinely DEAD, and the pump's outer
+    // handler must keep its existing meaning (SetState(Disconnected) → stop the pump).
+    //
+    // PINNED BY A TEST — MonoTimeoutTests.A_wedged_connection_does_not_kill_the_event_pump wedges a real SDB connection
+    // in one direction and asserts the pump survives the resulting TimeoutException. Both ways of losing this guard go
+    // red there, including the tempting `SafeThreadId(e.Thread)` "simplification" the parameter note above forbids.
+    private static long? SafeThreadId(Mono.Debugger.Soft.Event e)
+    {
+        try { return e.Thread?.ThreadId; }
+        catch (VMDisconnectedException) { throw; }
+        catch { return null; }   // TimeoutException (wedged target) or any other wire failure → id unknown, pump lives
     }
 
     public void Suspend()

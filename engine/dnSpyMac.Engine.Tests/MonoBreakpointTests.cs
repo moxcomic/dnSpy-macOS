@@ -39,7 +39,8 @@ public class MonoBreakpointTests
     public void Breakpoint_stops_the_target_at_the_line()
     {
         var mono = Which("mono"); var mcs = Which("mcs");
-        if (mono == null || mcs == null) return;   // skipped: no Mono runtime (see MonoAttachIntegrationTests)
+        // Quiet skip without a Mono runtime; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("mono", mono), ("mcs", mcs))) return;
 
         var dir = Path.Combine(Path.GetTempPath(), "dnspy-bp-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

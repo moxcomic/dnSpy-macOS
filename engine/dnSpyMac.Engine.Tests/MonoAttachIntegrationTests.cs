@@ -26,7 +26,8 @@ public class MonoAttachIntegrationTests
     public void Real_mono_attach_reads_a_frame()
     {
         var mono = Which("mono"); var mcs = Which("mcs");
-        if (mono == null || mcs == null) return;   // skipped: no Mono runtime (see docs/debug-manual-attach.md)
+        // Quiet skip without a Mono runtime; DNSPY_REQUIRE_LIVE=1 turns that skip into a loud failure.
+        if (LiveTarget.Missing(("mono", mono), ("mcs", mcs))) return;
 
         var dir = Path.Combine(Path.GetTempPath(), "dnspy-sdb-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

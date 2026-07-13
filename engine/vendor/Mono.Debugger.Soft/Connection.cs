@@ -1304,6 +1304,12 @@ namespace Mono.Debugger.Soft
 		Dictionary<int, int> reply_cb_counts;
 		object reply_packets_monitor;
 
+		// dnSpy-macOS patch #3: an upper bound on how long a caller may wait for a reply.
+		// 0 = INFINITE = upstream behaviour (the default), so this patch is completely inert unless a caller opts
+		// in through VirtualMachine.SetReplyTimeout. Read by SendReceive (below), VirtualMachine.GetThreads and
+		// ThreadMirror.GetFrames — the three places a caller blocks for an answer. See NOTICE.md.
+		internal int ReplyTimeoutMs { get; set; } = 0;
+
 		internal event EventHandler<ErrorHandlerEventArgs> ErrorHandler;
 
 		protected Connection () {
@@ -1799,6 +1805,19 @@ namespace Mono.Debugger.Soft
 
 			int packetId = id;
 
+			// dnSpy-macOS patch #3: bound the reply wait when ReplyTimeoutMs > 0 (0 = infinite = upstream).
+			// A DEAD target is already handled: the receive thread sets `disconnected`, pulses the monitor, and
+			// disconnected_check() throws VMDisconnectedException. An ALIVE-BUT-SILENT one is not — this wait is on
+			// an IN-MEMORY monitor pulsed by the receive thread, NOT on the socket, so it simply never wakes and the
+			// caller blocks forever. That caller is holding the engine's process-wide RPC semaphore, so the whole
+			// engine (tree, decompile, search) freezes with it.
+			// It MUST be a DEADLINE, not a per-iteration timeout: ReceivePacket calls Monitor.PulseAll, which wakes
+			// EVERY waiter, so a pulse that carries SOMEONE ELSE's reply must not silently restart our clock.
+			// ReplyTimeoutMs is settable at any time, so snapshot it ONCE: the deadline and the message that reports
+			// it must name the same bound even if another thread calls SetReplyTimeout while we are waiting.
+			int timeoutMs = ReplyTimeoutMs;
+			long deadline = timeoutMs > 0 ? Environment.TickCount64 + timeoutMs : 0;
+
 			/* Wait for the reply packet */
 			while (true) {
 				lock (reply_packets_monitor) {
@@ -1818,7 +1837,26 @@ namespace Mono.Debugger.Soft
 						}
 					} else {
 						disconnected_check ();
-						Monitor.Wait (reply_packets_monitor);
+						if (deadline == 0) {
+							Monitor.Wait (reply_packets_monitor);
+						} else {
+							long remaining = deadline - Environment.TickCount64;
+							if (remaining <= 0)
+								throw new TimeoutException (String.Format (
+									"dnSpy-macOS: timed out after {0} ms waiting for a reply to command {1}/{2} (the target is alive but not answering).",
+									timeoutMs, command_set, command));
+							// Monitor.Wait's return value is IGNORED ON PURPOSE — this is not the bug it looks like.
+							// `false` does NOT mean "no reply arrived"; it means only "the lock was re-acquired AFTER
+							// the timeout elapsed". ReceivePacket publishes our reply into reply_packets and calls
+							// PulseAll *while holding this very monitor* — so it can hand us the answer and still
+							// leave Wait reporting false, if we lose the race for the lock past the deadline.
+							// Deciding from that return value would therefore throw TimeoutException with the answer
+							// already sitting in reply_packets (and strand it there). Just loop instead: the top of
+							// the loop re-checks reply_packets FIRST and only then re-reads the clock, so a reply we
+							// already have wins, while the deadline — the `remaining <= 0` guard above — is what
+							// ends the wait.
+							Monitor.Wait (reply_packets_monitor, (int)remaining);
+						}
 					}
 				}
 			}
