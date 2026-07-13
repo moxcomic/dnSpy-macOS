@@ -99,4 +99,34 @@ public class MonoAttachTimeoutTests
             var scratch = new byte[256];
             while (sock.Receive(scratch) > 0) { }
         });
+
+    // The REFUSED-connect contract, pinned deterministically (no mono, no listener). A refused connection must
+    // surface the ORIGINAL SocketException — MonoAttachIntegrationTests retries the attach with `catch (SocketException)`
+    // to tolerate mono's agent-port startup latency, so an AggregateException wrapper (what Task.Wait throws on a
+    // faulted worker when the unwrap is removed) silently breaks that retry and fails the live test on the port-bind
+    // race. Direct MonoDebugSession.Attach — DebugService would swallow the type into AttachResult, and the TYPE is
+    // exactly what regressed. MUTATION-VERIFIED: revert Attach to `if (!connect.Wait(...))` (raw AggregateException,
+    // no unwrap) and this fact goes RED — Assert.Throws<SocketException> gets an AggregateException instead.
+    [Fact]
+    public void Attach_to_a_refused_port_surfaces_SocketException_not_AggregateException()
+    {
+        int closedPort = FindClosedPort();   // a port nothing listens on → connect gets RST → SocketException, fast
+        var session = new MonoDebugSession(replyTimeoutMs: 10_000, handshakeTimeoutMs: 10_000);
+        try { Assert.Throws<System.Net.Sockets.SocketException>(() => session.Attach("127.0.0.1", closedPort)); }
+        finally { session.Dispose(); }
+    }
+
+    // Standard "free port" trick: bind a listener to loopback :0 (the OS assigns a free port), read that port, then
+    // Stop() the listener so the port is free again — a connect there now gets RST → SocketException. There is a tiny
+    // window in which the OS could reassign the port before Attach connects; if that ever flakes, a hardcoded high
+    // port with a short retry is an acceptable fallback, but the listener trick is preferred (it can't collide with a
+    // port already in use).
+    private static int FindClosedPort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        int port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
+    }
 }

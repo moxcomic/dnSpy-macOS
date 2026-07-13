@@ -73,22 +73,32 @@ public sealed class MonoDebugSession : IDebugSession
         // intervals); a ReceiveTimeout surviving into its steady loop would tear the connection down and break the
         // event pump. A worker Wait touches no socket timeout and cannot do that.
         var connect = Task.Run(() => VirtualMachineManager.Connect(ep));
-        if (!connect.Wait(_handshakeTimeoutMs))
+        // Task.Wait(int) has THREE outcomes, and the middle one is the trap:
+        //   • timed out          → returns false → abandon the worker + throw TimeoutException below
+        //   • completed FAULTED  → THROWS AggregateException(inner) — it does NOT return — so unwrap it, or a
+        //                          refused/reset Connect surfaces AggregateException and breaks callers that
+        //                          catch SocketException (MonoAttachIntegrationTests retries on exactly that).
+        //   • completed OK       → returns true → GetResult() hands back the VM
+        bool completed;
+        try
         {
-            // Observe the abandoned task's eventual fault so a later Connect failure (e.g. the socket closed) is not
-            // an unobserved task exception — the same discipline as CoreCLR's WaitBounded. The worker (and, if it
-            // reached VM_GetVersion, the SDB receiver thread it started) stays parked on the wedged socket until
-            // process exit: a thread+socket LEAK, not a freeze — the same tradeoff the crashed-adapter orphan
-            // already accepts. DebugService.Attach catches this, tears down, and returns AttachResult(false, …),
-            // releasing the semaphore so the rest of the engine keeps serving.
+            completed = connect.Wait(_handshakeTimeoutMs);
+        }
+        catch (AggregateException ae) when (ae.InnerException is not null)
+        {
+            throw ae.InnerException;   // restore the original SocketException (or whatever Connect threw)
+        }
+        if (!completed)
+        {
+            // Observe the abandoned task's eventual fault so it is not an unobserved task exception (same
+            // discipline as CoreCLR's WaitBounded). The worker + any started receiver thread are IsBackground and
+            // die with the process; only a socket leaks until exit — a LEAK, not a freeze. DebugService.Attach
+            // catches this, tears down, returns AttachResult(false, …), and releases the process-wide semaphore.
             connect.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
             throw new TimeoutException(
                 $"mono attach: the SDB handshake to {host}:{port} did not complete within {_handshakeTimeoutMs} ms (target alive but not answering).");
         }
-        _vm = connect.GetAwaiter().GetResult();   // completed in time. GetAwaiter().GetResult() — NOT .Result — so a
-                                                  // refused/reset connection surfaces the ORIGINAL SocketException,
-                                                  // not an AggregateException wrapper (preserves the fast-fail path
-                                                  // MonoAttachFailureTests depends on).
+        _vm = connect.GetAwaiter().GetResult();   // completed successfully → hand back the VM
         // Bound every reply wait (vendored patch #3; the library's default is infinite). A target that is ALIVE but
         // SILENT — wedged, not dead — would otherwise block an SDB read forever INSIDE RpcApi's process-wide
         // semaphore and freeze the whole engine: assembly tree, decompilation, search, analyze, not just debugging.
