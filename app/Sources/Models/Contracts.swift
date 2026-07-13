@@ -103,3 +103,17 @@ struct BreakpointEvent: Decodable {
     let resolvedLine: Int
     let bound: Bool
 }
+
+// MCP server (integrated MCP feature). Wire shape matches the engine's McpStartResult/McpToolInfo (camelCase).
+struct McpToolInfo: Codable, Hashable, Identifiable {
+    let name: String
+    let description: String
+    var id: String { name }
+}
+struct McpStartResult: Codable {
+    let ok: Bool
+    let url: String?
+    let token: String?
+    let tools: [McpToolInfo]
+    let error: String?
+}
