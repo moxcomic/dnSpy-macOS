@@ -22,10 +22,16 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
         GENERATE_INFOPLIST_FILE: YES
         ENABLE_APP_SANDBOX: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.0.1"
+        CURRENT_PROJECT_VERSION: "1"
     info:
       path: Sources/App/Info.plist
       properties:
         CFBundleDisplayName: dnSpy for macOS
+        CFBundleShortVersionString: "0.0.1"
+        CFBundleVersion: "1"
+        CFBundleIconName: AppIcon
   dnSpyTests:
     type: bundle.unit-test
     platform: macOS
