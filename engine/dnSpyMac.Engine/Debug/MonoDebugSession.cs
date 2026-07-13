@@ -21,23 +21,31 @@ public sealed class MonoDebugSession : IDebugSession
     // pump can disable it exactly once when it fires; else it would re-trigger on every subsequent line.
     private StepEventRequest? _stepRequest;
     private readonly object _gate = new();
-    // The bound Attach applies to EVERY SDB reply wait on this session (see Attach). One field, set once here,
-    // read once there — there is no other place in this class that decides how long a wire read may take.
+    // The bound Attach applies to every SDB reply wait on this session (see Attach's SetReplyTimeout).
     private readonly int _replyTimeoutMs;
+    // The bound Attach applies to the SDB CONNECT HANDSHAKE (VirtualMachineManager.Connect). Separate from the reply
+    // bound because the handshake runs BEFORE the reply bound is even in force (SetReplyTimeout is reached only after
+    // Connect returns), and it is bounded by a different mechanism — a worker Wait, not the vendored ReplyTimeoutMs.
+    private readonly int _handshakeTimeoutMs;
 
-    public MonoDebugSession() : this(10_000) { }
+    public MonoDebugSession() : this(10_000, 10_000) { }
 
-    /// Test seam (MonoTimeoutTests): shorten the reply bound so the wedged-target tests run in milliseconds rather
-    /// than seconds — a pump test at the production 10 s would idle ~12 s. Production always uses the parameterless
-    /// constructor's default (DebugService.DefaultFactory).
-    public MonoDebugSession(int replyTimeoutMs)
+    /// Preserved so T4's MonoTimeoutTests keeps compiling (it constructs `new MonoDebugSession(replyTimeoutMs)`): a
+    /// shorter reply bound for the pump/wedge tests, production handshake bound.
+    public MonoDebugSession(int replyTimeoutMs) : this(replyTimeoutMs, 10_000) { }
+
+    /// Test seam: shorten the reply and/or handshake bounds so the wedged-target tests run in ms rather than seconds.
+    /// Production always uses the parameterless constructor's defaults (DebugService.DefaultFactory).
+    public MonoDebugSession(int replyTimeoutMs, int handshakeTimeoutMs)
     {
-        // REJECT a non-positive bound, never clamp it. 0 means INFINITE to the vendored library (its documented
-        // "0 = infinite = upstream"), so a 0 slipped through this seam would silently restore the unbounded reply
-        // wait this class was hardened against — the whole-engine freeze — while reading like "a shorter timeout".
-        // Negative is refused for the same reason. Same rule, same reasoning, as CoreClrDebugSession's test seam.
+        // REJECT non-positive, never clamp — 0 means INFINITE (the reply bound to the vendored library, its documented
+        // "0 = infinite = upstream"; and a Task.Wait(0) handshake bound would time out INSTANTLY). Either 0 silently
+        // restores an unbounded/broken state while reading like "a shorter timeout"; negative is refused for the same
+        // reason. Same rule, same reasoning, as CoreClrDebugSession's test seam.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(replyTimeoutMs);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(handshakeTimeoutMs);
         _replyTimeoutMs = replyTimeoutMs;
+        _handshakeTimeoutMs = handshakeTimeoutMs;
     }
 
     public DebugState State { get; private set; } = DebugState.Disconnected;
@@ -54,7 +62,33 @@ public sealed class MonoDebugSession : IDebugSession
     public void Attach(string host, int port)
     {
         var ep = new IPEndPoint(IPAddress.Parse(host), port);
-        _vm = VirtualMachineManager.Connect(ep);   // throws (SocketException) fast if nothing listens
+        // Bound the SDB connect HANDSHAKE. VirtualMachineManager.Connect runs the whole DWP handshake — a raw
+        // socket Receive of the handshake string, then the VM_GetVersion reply exchange — on THIS thread, which
+        // holds RpcApi's process-wide semaphore. A target that accepts the TCP connection but never completes the
+        // handshake (SIGSTOPped before attach — you attach BECAUSE it's hung; or a wrong host:port that accepts
+        // but never speaks DWP) would otherwise park here forever and freeze the WHOLE engine (tree, decompile,
+        // search), not just debugging. SetReplyTimeout below cannot help: it is reached only AFTER Connect returns.
+        // Bound Connect on a worker and abandon it on timeout. DELIBERATELY NOT a socket ReceiveTimeout — the SDB
+        // receiver thread shares this socket and must wait on it indefinitely (events arrive at arbitrary
+        // intervals); a ReceiveTimeout surviving into its steady loop would tear the connection down and break the
+        // event pump. A worker Wait touches no socket timeout and cannot do that.
+        var connect = Task.Run(() => VirtualMachineManager.Connect(ep));
+        if (!connect.Wait(_handshakeTimeoutMs))
+        {
+            // Observe the abandoned task's eventual fault so a later Connect failure (e.g. the socket closed) is not
+            // an unobserved task exception — the same discipline as CoreCLR's WaitBounded. The worker (and, if it
+            // reached VM_GetVersion, the SDB receiver thread it started) stays parked on the wedged socket until
+            // process exit: a thread+socket LEAK, not a freeze — the same tradeoff the crashed-adapter orphan
+            // already accepts. DebugService.Attach catches this, tears down, and returns AttachResult(false, …),
+            // releasing the semaphore so the rest of the engine keeps serving.
+            connect.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            throw new TimeoutException(
+                $"mono attach: the SDB handshake to {host}:{port} did not complete within {_handshakeTimeoutMs} ms (target alive but not answering).");
+        }
+        _vm = connect.GetAwaiter().GetResult();   // completed in time. GetAwaiter().GetResult() — NOT .Result — so a
+                                                  // refused/reset connection surfaces the ORIGINAL SocketException,
+                                                  // not an AggregateException wrapper (preserves the fast-fail path
+                                                  // MonoAttachFailureTests depends on).
         // Bound every reply wait (vendored patch #3; the library's default is infinite). A target that is ALIVE but
         // SILENT — wedged, not dead — would otherwise block an SDB read forever INSIDE RpcApi's process-wide
         // semaphore and freeze the whole engine: assembly tree, decompilation, search, analyze, not just debugging.
