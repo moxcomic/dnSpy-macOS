@@ -156,4 +156,16 @@ final class EngineClient: ObservableObject {
                let ev = try? JSONDecoder().decode(BreakpointEvent.self, from: data) { handler(ev) }
         }
     }
+
+    func mcpStart(port: Int = 0) async -> McpStartResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("mcp/start", params: [port], as: McpStartResult.self)
+    }
+    func mcpStop() async -> Bool {
+        (try? await conn?.invoke("mcp/stop", params: [], as: Bool.self)) ?? false
+    }
+    func mcpStatus() async -> McpStartResult? {
+        guard let c = conn else { return nil }
+        return try? await c.invoke("mcp/status", params: [], as: McpStartResult.self)
+    }
 }
